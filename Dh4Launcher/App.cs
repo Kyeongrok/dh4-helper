@@ -42,6 +42,7 @@ public class App : Application
     {
         services.AddSingleton<IGameSettingsService, GameSettingsService>();
         services.AddSingleton<IGameLauncherService, GameLauncherService>();
+        services.AddSingleton<IFanPatchService, FanPatchService>();
         services.AddSingleton<IGpuService, GpuService>();
         services.AddSingleton<IKeyMappingService, KeyMappingService>();
         services.AddSingleton<IUpdateService, UpdateService>();

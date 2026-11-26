@@ -6,6 +6,7 @@
     xmlns:views="clr-namespace:Dh4Launcher.Forms.UI.Views">
 
     <conv:EqualsVisibilityConverter x:Key="EqVis" />
+    <BooleanToVisibilityConverter x:Key="BoolVis" />
 
     <!--  배경색은 버튼별로 지정, 호버/비활성은 투명도로 처리해 색에 무관하게 동작  -->
     <Style x:Key="FlatButton" TargetType="Button">
@@ -193,7 +194,7 @@
                                 <ScrollViewer
                                     Grid.Row="1"
                                     HorizontalScrollBarVisibility="Disabled"
-                                    VerticalScrollBarVisibility="Disabled"
+                                    VerticalScrollBarVisibility="Auto"
                                     Visibility="{Binding SelectedTab, Converter={StaticResource EqVis}, ConverterParameter=0}">
                                 <StackPanel
                                     Margin="0,16"
@@ -283,6 +284,76 @@
                                             Command="{Binding CancelGpuCommand}"
                                             Content="취소"
                                             FontSize="13" />
+                                    </StackPanel>
+
+                                    <!--  버전 선택(오리지널 / 1.0.2 패치): ShowFanPatch 가 false 면 숨김  -->
+                                    <StackPanel Visibility="{Binding ShowFanPatch, Converter={StaticResource BoolVis}}">
+                                        <!--  버전 선택: 오리지널 / 1.0.2 패치(런처가 직접 설치)  -->
+                                        <support:GameLabel Margin="0,16,0,6" Content="버전" />
+                                        <ComboBox
+                                            Width="220"
+                                            Padding="8,4"
+                                            FontSize="14"
+                                            ItemsSource="{Binding Versions}"
+                                            SelectedIndex="{Binding SelectedVersion}" />
+                                        <TextBlock
+                                            Width="220"
+                                            Margin="0,4,0,0"
+                                            FontSize="12"
+                                            Foreground="#9A9A9A"
+                                            Text="{Binding PatchStatus}"
+                                            TextWrapping="Wrap" />
+                                        <StackPanel Width="220" Visibility="{Binding SelectedVersion, Converter={StaticResource EqVis}, ConverterParameter=1}">
+                                            <CheckBox
+                                                Margin="0,8,0,0"
+                                                Content="핵심 묶음 (위상·특성·업적·세력치)"
+                                                Foreground="#CCCCCC"
+                                                IsChecked="{Binding PatchCore}" />
+                                            <CheckBox
+                                                Margin="0,4,0,0"
+                                                Content="장비 무작위 배치"
+                                                Foreground="#CCCCCC"
+                                                IsChecked="{Binding PatchRandom}" />
+                                            <CheckBox
+                                                Margin="0,4,0,0"
+                                                Content="보물 소문"
+                                                Foreground="#CCCCCC"
+                                                IsChecked="{Binding PatchHint}" />
+                                            <CheckBox
+                                                Margin="0,4,0,0"
+                                                Content="능력치 상한 올리기"
+                                                Foreground="#CCCCCC"
+                                                IsChecked="{Binding PatchStatCap}" />
+                                            <CheckBox
+                                                Margin="0,4,0,0"
+                                                Content="장비 칸 7개"
+                                                Foreground="#CCCCCC"
+                                                IsChecked="{Binding PatchSlots}" />
+                                            <CheckBox
+                                                Margin="0,4,0,0"
+                                                Content="접현·일기토 빨리 감기"
+                                                Foreground="#CCCCCC"
+                                                IsChecked="{Binding PatchSpeed}" />
+                                            <TextBlock
+                                                Margin="0,6,0,0"
+                                                FontSize="11"
+                                                Foreground="#8A8A8A"
+                                                Text="패치로 저장한 파일은 오리지널에서 열지 마세요. 장비 칸 7개를 끄기 전엔 늘어난 2칸을 비우세요."
+                                                TextWrapping="Wrap" />
+                                            <TextBlock
+                                                Margin="0,6,0,0"
+                                                FontSize="11"
+                                                Foreground="#9A9A9A"
+                                                Text="{Binding PatchSourcePath, StringFormat=패치 폴더: {0}}"
+                                                TextWrapping="Wrap" />
+                                            <support:GameFrameButton
+                                                Width="220"
+                                                Height="34"
+                                                Margin="0,6,0,0"
+                                                Command="{Binding ChangePatchSourceCommand}"
+                                                Content="패치 폴더 지정"
+                                                FontSize="13" />
+                                        </StackPanel>
                                     </StackPanel>
 
                                     </StackPanel>

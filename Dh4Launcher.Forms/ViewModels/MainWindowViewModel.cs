@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -11,6 +12,7 @@ public partial class MainWindowViewModel : ObservableObject
 {
     private readonly IGameSettingsService _settings;
     private readonly IGameLauncherService _launcher;
+    private readonly IFanPatchService _patch;
     private readonly IGpuService _gpu;
     private readonly IKeyMappingService _keymap;
     private readonly IUpdateService _updates;
@@ -190,13 +192,14 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _keyMapStatus = string.Empty;
 
-    public MainWindowViewModel(IGameSettingsService settings, IGameLauncherService launcher,
+    public MainWindowViewModel(IGameSettingsService settings, IGameLauncherService launcher, IFanPatchService patch,
         IGpuService gpu, IKeyMappingService keymap, IUpdateService updates,
         PortraitViewModel portrait, CutsceneViewModel cutscene, WorldMapViewModel map,
         TownViewModel town, BuildingViewModel building, SaveEditViewModel saveEdit)
     {
         _settings = settings;
         _launcher = launcher;
+        _patch = patch;
         _gpu = gpu;
         _keymap = keymap;
         _updates = updates;
@@ -221,6 +224,7 @@ public partial class MainWindowViewModel : ObservableObject
             ? "(미설정 — '게임 실행' 또는 '폴더 변경'으로 지정)"
             : _launcher.GameDirectory!;
         RefreshGpuStatus();
+        RefreshPatchStatus();
         LoadKeyMap();
     }
 
@@ -385,7 +389,158 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     // 언어를 바꾸면 실행 파일이 달라지므로 GPU 적용 상태를 다시 읽는다.
-    partial void OnSelectedLanguageChanged(GameLanguageOption? value) => RefreshGpuStatus();
+    partial void OnSelectedLanguageChanged(GameLanguageOption? value)
+    {
+        RefreshGpuStatus();
+        RefreshPatchStatus();
+    }
+
+    // ===== 버전 선택: 오리지널 / 1.0.2 팬 패치 =====
+    // 패치는 런처가 직접 깔고(패치 폴더 → 게임 폴더), 오리지널은 d3d11.dll 만 꺼 둔다.
+
+    /// <summary>
+    /// 버전 선택 기능 스위치. 아직 실제 게임에서 검증 전이라 꺼 둔다(UI 숨김 + 실행 때 파일 안 건드림).
+    /// true 로 바꾸면 설정 탭에 '버전' 항목이 나타난다.
+    /// </summary>
+    private const bool FanPatchFeature = false;
+
+    public bool ShowFanPatch => FanPatchFeature;
+
+    public ObservableCollection<string> Versions { get; } = ["오리지널", "1.0.2 패치"];
+
+    /// <summary>0 = 오리지널, 1 = 1.0.2 패치.</summary>
+    [ObservableProperty]
+    private int _selectedVersion;
+
+    [ObservableProperty]
+    private string _patchStatus = string.Empty;
+
+    [ObservableProperty]
+    private string _patchSourcePath = string.Empty;
+
+    [ObservableProperty] private bool _patchCore;
+    [ObservableProperty] private bool _patchRandom;
+    [ObservableProperty] private bool _patchHint;
+    [ObservableProperty] private bool _patchStatCap;
+    [ObservableProperty] private bool _patchSlots;
+    [ObservableProperty] private bool _patchSpeed;
+
+    private bool _loadingPatch;
+
+    partial void OnSelectedVersionChanged(int value)
+    {
+        if (_loadingPatch)
+            return;
+        _patch.PreferPatch = value == 1;
+        RefreshPatchStatus();
+    }
+
+    partial void OnPatchCoreChanged(bool value) => SavePatchOptions();
+    partial void OnPatchRandomChanged(bool value) => SavePatchOptions();
+    partial void OnPatchHintChanged(bool value) => SavePatchOptions();
+    partial void OnPatchStatCapChanged(bool value) => SavePatchOptions();
+    partial void OnPatchSlotsChanged(bool value) => SavePatchOptions();
+    partial void OnPatchSpeedChanged(bool value) => SavePatchOptions();
+
+    private FanPatchOptions CurrentPatchOptions
+        => new(PatchCore, PatchRandom, PatchHint, PatchStatCap, PatchSlots, PatchSpeed);
+
+    private void SavePatchOptions()
+    {
+        if (!_loadingPatch)
+            _patch.Options = CurrentPatchOptions;
+    }
+
+    private bool IsKoreanSelected => (SelectedLanguage?.Language ?? GameLanguage.Korean) == GameLanguage.Korean;
+
+    private void RefreshPatchStatus()
+    {
+        if (!FanPatchFeature)
+            return;
+
+        var dir = _launcher.GameDirectory;
+        var state = string.IsNullOrEmpty(dir) ? FanPatchState.NotInstalled : _patch.GetState(dir!);
+        var source = _patch.FindPatchSource(dir);
+
+        _loadingPatch = true;
+        SelectedVersion = (_patch.PreferPatch ?? state == FanPatchState.Enabled) ? 1 : 0;
+        var o = _patch.Options;
+        PatchCore = o.Core;
+        PatchRandom = o.RandomItems;
+        PatchHint = o.HintAll;
+        PatchStatCap = o.StatCap;
+        PatchSlots = o.Slots;
+        PatchSpeed = o.Speed;
+        _loadingPatch = false;
+
+        PatchSourcePath = source ?? "(패치 폴더를 찾지 못함 · [패치 폴더 지정])";
+
+        PatchStatus = SelectedVersion switch
+        {
+            0 => "다음 실행: 오리지널",
+            _ when !IsKoreanSelected => "패치는 한국어 전용 · 이 언어는 오리지널로 실행",
+            _ when source is null && state == FanPatchState.NotInstalled => "패치 폴더를 지정해야 설치할 수 있습니다",
+            _ => state == FanPatchState.NotInstalled
+                ? "다음 실행: 1.0.2 패치 (실행할 때 자동 설치)"
+                : "다음 실행: 1.0.2 패치",
+        };
+    }
+
+    /// <summary>패치 압축을 푼 폴더(Setup.exe · files.lst 가 있는 곳)를 지정한다.</summary>
+    [RelayCommand]
+    private void ChangePatchSource()
+    {
+        var dialog = new OpenFolderDialog { Title = "대항해시대4 HD 1.0.2 패치 폴더 선택 (Setup.exe 가 있는 폴더)" };
+        if (dialog.ShowDialog() != true)
+            return;
+
+        if (!_patch.IsPatchSource(dialog.FolderName))
+        {
+            StatusMessage = "패치 폴더가 아닙니다 (files.lst · config · files 폴더가 있어야 함).";
+            return;
+        }
+
+        _patch.SourceDir = dialog.FolderName;
+        RefreshPatchStatus();
+        StatusMessage = $"패치 폴더: {dialog.FolderName}";
+    }
+
+    /// <summary>실행 직전에 고른 버전대로 게임 폴더를 맞춘다. 실패하면 false(실행 중단).</summary>
+    private async Task<bool> ApplyVersionAsync(string exePath)
+    {
+        var dir = Path.GetDirectoryName(exePath)!;
+        var wantPatch = SelectedVersion == 1 && IsKoreanSelected;
+
+        if (!wantPatch)
+        {
+            _patch.Disable(dir);
+            return true;
+        }
+
+        var source = _patch.FindPatchSource(dir);
+        if (source is null)
+        {
+            if (_patch.GetState(dir) == FanPatchState.NotInstalled)
+            {
+                StatusMessage = "패치 폴더를 찾지 못했습니다. [패치 폴더 지정]을 눌러 주세요.";
+                return false;
+            }
+            // 이미 깔려 있으면 패치 폴더 없이 켜기만 한다.
+            var off = Path.Combine(dir, "d3d11.dll.off");
+            if (File.Exists(off))
+                File.Move(off, Path.Combine(dir, "d3d11.dll"));
+            return true;
+        }
+
+        StatusMessage = "1.0.2 패치 적용 중…";
+        var options = CurrentPatchOptions;
+        await Task.Run(() => _patch.Install(dir, source, options));
+        return true;
+    }
+
+    private static bool IsGameRunning()
+        => new[] { "DK4HD_kr", "DK4HD_jp", "DK4HD_sc", "DK4HD_tc" }
+            .Any(n => Process.GetProcessesByName(n).Length > 0);
 
     private void RefreshGpuStatus()
     {
@@ -437,7 +592,7 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void Launch()
+    private async Task Launch()
     {
         // 실행 직전에 현재 화면 설정도 함께 반영한다.
         Save();
@@ -451,8 +606,25 @@ public partial class MainWindowViewModel : ObservableObject
 
         try
         {
+            if (IsGameRunning())
+            {
+                StatusMessage = "게임이 이미 실행 중입니다. 끈 뒤 다시 실행하세요.";
+                return;
+            }
+
+            if (FanPatchFeature && !await ApplyVersionAsync(exePath))
+                return;
+
             _launcher.Launch(exePath);
-            StatusMessage = $"게임 실행: {Path.GetFileName(exePath)}";
+            var dir = Path.GetDirectoryName(exePath)!;
+            var tag = _patch.GetState(dir) switch
+            {
+                FanPatchState.Enabled => " · 패치 적용",
+                FanPatchState.Disabled => " · 오리지널",
+                _ => "",
+            };
+            StatusMessage = $"게임 실행: {Path.GetFileName(exePath)}{tag}";
+            RefreshPatchStatus();
         }
         catch (Exception ex)
         {
