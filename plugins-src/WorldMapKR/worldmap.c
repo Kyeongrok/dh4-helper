@@ -9,6 +9,12 @@
 //   휠           커서 기준 확대/축소
 //   왼쪽 드래그  지도 이동 (동서는 이어져 있다)
 //   더블클릭     전체 보기
+//   Space        내 위치로 (열 때도 내 위치를 가운데 둔다)
+//
+// 내 위치: 게임 메모리의 함대 표(DK4HD_kr.exe v1.0.2, exe+0x42BAF58, 200바이트 x 63개)의
+// 0번이 플레이어 함대다. 레코드 +0x58 에 int32 x, y (칸 x 16) 가 있다. 입항 중에도 그 항구
+// 근처 좌표로 남아 있다. 다른 버전이면 항구 표(exe+0x42DB900) 첫 항목이 런던 좌표인지로
+// 확인해서, 아니면 내 위치 표시만 끈다.
 //
 // 지도 창이 앞에 있는 동안 게임이 클릭/키를 받지 않도록 하는 일은 KeyMapKR 의
 // GetAsyncKeyState 후크가 맡는다. 그래서 여기서 R 키를 볼 때는 그 후크를 거치지 않도록
@@ -37,7 +43,7 @@
 #define WM_APP_TOGGLE (WM_APP + 1)
 
 static const wchar_t* kClass = L"Dh4WorldMapKR";
-static const wchar_t* kTitle = L"세계지도  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · R/Esc: 닫기";
+static const wchar_t* kTitle = L"세계지도  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · R/Esc: 닫기";
 
 static HINSTANCE g_inst;
 static HWND g_wnd;
@@ -318,6 +324,61 @@ static void FitAll(int cw, int ch)
     ClampView(cw, ch);
 }
 
+// ── 내 위치 ──────────────────────────────────────────────────────────────────
+
+#define RVA_PORTS      0x42DB900   // 항구 표 132바이트 x 97, +0x14 = int32 x, y
+#define RVA_FLEETS     0x42BAF58   // 함대 표 200바이트 x 63, +0x58 = int32 x, y
+#define FLEET_STRIDE   0xC8
+#define FLEET_POS      0x58
+
+static BOOL g_posChecked, g_posOk;
+static double g_lastPx = -1, g_lastPy = -1;
+
+/// 지금 버전이 위 주소와 맞는지 한 번만 본다.
+static BOOL PosSupported(void)
+{
+    if (g_posChecked)
+        return g_posOk;
+    g_posChecked = TRUE;
+
+    BYTE* base = (BYTE*)GetModuleHandleW(NULL);
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->OptionalHeader.SizeOfImage < RVA_FLEETS + 63 * FLEET_STRIDE)
+        return FALSE;
+    const INT32* london = (const INT32*)(base + RVA_PORTS + 0x14);
+    const INT32* fleet0 = (const INT32*)(base + RVA_FLEETS);
+    g_posOk = london[0] == 20080 && london[1] == 4272 && fleet0[0] == 0;
+    Dh4Log(TAG, g_posOk ? L"내 위치 표시 사용" : L"게임 버전이 달라 내 위치 표시는 끈다");
+    return g_posOk;
+}
+
+/// 플레이어 함대 위치(칸 단위). 게임 시작 전(좌표가 0)이면 FALSE.
+static BOOL PlayerPos(double* x, double* y)
+{
+    if (!PosSupported())
+        return FALSE;
+    const INT32* p = (const INT32*)((BYTE*)GetModuleHandleW(NULL) + RVA_FLEETS + FLEET_POS);
+    INT32 px = p[0], py = p[1];
+    if (px <= 0 || py <= 0 || px >= MAP_W * 16 || py >= MAP_H * 16)
+        return FALSE;
+    *x = px / 16.0;
+    *y = py / 16.0;
+    return TRUE;
+}
+
+/// 내 위치를 화면 가운데로.
+static BOOL CenterOnPlayer(int cw, int ch)
+{
+    double px, py;
+    if (!PlayerPos(&px, &py))
+        return FALSE;
+    g_ox = px - cw / g_scale / 2;
+    g_oy = py - ch / g_scale / 2;
+    ClampView(cw, ch);
+    return TRUE;
+}
+
 // ── 렌더 ─────────────────────────────────────────────────────────────────────
 
 static void EnsureBuffer(HDC ref, int w, int h)
@@ -461,6 +522,62 @@ static void DrawPorts(int w, int h)
     DeleteObject(brush);
 }
 
+// 내 위치: 노란 원 + 흰 테두리 + '내 위치' 글자
+static void DrawPlayer(int w, int h)
+{
+    double px, py;
+    if (!PlayerPos(&px, &py))
+        return;
+    g_lastPx = px;
+    g_lastPy = py;
+
+    int r = g_scale >= 4 ? 8 : (g_scale >= 1.5 ? 6 : 5);
+    double sy = (py - g_oy) * g_scale;
+    if (sy < -20 || sy > h + 20)
+        return;
+
+    HGDIOBJ oldFont = SelectObject(g_memDC, g_font);
+    HPEN ring = CreatePen(PS_SOLID, 3, RGB(20, 20, 20));
+    HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
+    HBRUSH brush = CreateSolidBrush(RGB(255, 210, 0));
+    HGDIOBJ oldPen = SelectObject(g_memDC, ring);
+    HGDIOBJ oldBrush = SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
+    SetBkMode(g_memDC, TRANSPARENT);
+
+    for (int wrap = -1; wrap <= 1; wrap++)
+    {
+        double sx = (px + wrap * MAP_W - g_ox) * g_scale;
+        if (sx < -100 || sx > w + 20)
+            continue;
+        int x = (int)sx, y = (int)sy;
+        // 바깥 고리(눈에 잘 띄게)
+        SelectObject(g_memDC, ring);
+        SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
+        Ellipse(g_memDC, x - r - 5, y - r - 5, x + r + 6, y + r + 6);
+        SelectObject(g_memDC, pen);
+        Ellipse(g_memDC, x - r - 4, y - r - 4, x + r + 5, y + r + 5);
+        // 안쪽 점
+        SelectObject(g_memDC, brush);
+        Ellipse(g_memDC, x - r, y - r, x + r + 1, y + r + 1);
+
+        const wchar_t* t = L"내 위치";
+        int len = (int)wcslen(t), tx = x + r + 8, ty = y - 8;
+        SetTextColor(g_memDC, RGB(20, 14, 8));
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+                if (dx || dy) TextOutW(g_memDC, tx + dx, ty + dy, t, len);
+        SetTextColor(g_memDC, RGB(255, 220, 40));
+        TextOutW(g_memDC, tx, ty, t, len);
+    }
+
+    SelectObject(g_memDC, oldPen);
+    SelectObject(g_memDC, oldBrush);
+    SelectObject(g_memDC, oldFont);
+    DeleteObject(ring);
+    DeleteObject(pen);
+    DeleteObject(brush);
+}
+
 static void Redraw(HWND hwnd)
 {
     InvalidateRect(hwnd, NULL, FALSE);
@@ -510,6 +627,7 @@ static void ShowMap(void)
     }
     else
         ClampView(cr.right, cr.bottom);
+    CenterOnPlayer(cr.right, cr.bottom); // 열 때마다 내 위치를 가운데로(배율은 그대로)
 
     ShowWindow(g_wnd, SW_SHOW);
     SetForegroundWindow(g_wnd);
@@ -563,6 +681,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE)
             HideMap();
+        else if (wp == VK_SPACE)
+        {
+            RECT cr;
+            GetClientRect(hwnd, &cr);
+            if (CenterOnPlayer(cr.right, cr.bottom))
+                Redraw(hwnd);
+        }
         return 0;
 
     case WM_SIZE:
@@ -643,6 +768,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             Render(cr.right, cr.bottom);
             GdiFlush();
             DrawPorts(cr.right, cr.bottom);
+            DrawPlayer(cr.right, cr.bottom);
             BitBlt(dc, 0, 0, cr.right, cr.bottom, g_memDC, 0, 0, SRCCOPY);
         }
         EndPaint(hwnd, &ps);
@@ -671,6 +797,16 @@ static VOID CALLBACK HotkeyTimer(HWND hwnd, UINT msg, UINT_PTR id, DWORD t)
     if (down && !wasDown && ForegroundIsOurs())
         PostMessageW(hwnd, WM_APP_TOGGLE, 0, 0);
     wasDown = down;
+
+    // 지도가 열려 있는 동안 배가 움직이면 다시 그린다(0.3초마다 확인)
+    static int tick;
+    if (++tick >= 10)
+    {
+        tick = 0;
+        double px, py;
+        if (IsWindowVisible(hwnd) && PlayerPos(&px, &py) && (px != g_lastPx || py != g_lastPy))
+            Redraw(hwnd);
+    }
 }
 
 static void WINAPI OnMenuOpen(void* user)
