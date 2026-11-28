@@ -15,6 +15,7 @@
         WorldMapKR.plugin      R 키 세계지도(게임 타일 + 항구 97곳)
         SaveKeyKR.plugin       V 키 = 저장 화면 바로 열기(마을·바다)
         SkipIntroKR.plugin     시작 로고·오프닝 애니메이션 건너뛰기(skipintro.ini)
+        RoutePanelKR.plugin    1.0.2 패치 항로도 보물·세력치 판 접기/펼치기 버튼
         SampleUtilKR.plugin    예제 플러그인
         keymap.ini             키 매핑 설정(처음 실행 때 기본값으로 만들어진다)
         loader.log             로드 기록(문제 생겼을 때 여기부터 본다)

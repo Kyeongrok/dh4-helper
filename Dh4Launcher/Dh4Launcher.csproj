@@ -53,5 +53,7 @@
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <None Include="$(PluginBuildDir)SkipIntroKR\Release\SkipIntroKR.plugin" Condition="Exists('$(PluginBuildDir)SkipIntroKR\Release\SkipIntroKR.plugin')" Link="plugins\SkipIntroKR.plugin"
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)RoutePanelKR\Release\RoutePanelKR.plugin" Condition="Exists('$(PluginBuildDir)RoutePanelKR\Release\RoutePanelKR.plugin')" Link="plugins\RoutePanelKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>
