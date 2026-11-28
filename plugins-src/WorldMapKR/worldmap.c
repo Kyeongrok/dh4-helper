@@ -504,15 +504,22 @@ static BOOL PosSupported(void)
 {
     if (g_posChecked)
         return g_posOk;
-    g_posChecked = TRUE;
 
     BYTE* base = (BYTE*)GetModuleHandleW(NULL);
     IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
     IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
     if (nt->OptionalHeader.SizeOfImage < RVA_FLEETS + 63 * FLEET_STRIDE)
+    {
+        g_posChecked = TRUE;
         return FALSE;
+    }
     const INT32* london = (const INT32*)(base + RVA_PORTS + 0x14);
     const INT32* fleet0 = (const INT32*)(base + RVA_FLEETS);
+    // 타이틀 화면처럼 게임 데이터가 아직 안 올라왔으면(항구 좌표가 0) 판정을 미룬다.
+    // 여기서 '버전이 다르다'로 굳혀 버리면 그 판은 끝까지 내 위치가 안 나온다.
+    if (london[0] == 0 && london[1] == 0)
+        return FALSE;
+    g_posChecked = TRUE;
     g_posOk = london[0] == 20080 && london[1] == 4272 && fleet0[0] == 0;
     Dh4Log(TAG, g_posOk ? L"내 위치 표시 사용" : L"게임 버전이 달라 내 위치 표시는 끈다");
     return g_posOk;
@@ -839,8 +846,7 @@ static void ShowMap(void)
     else
         ClampView(cr.right, cr.bottom);
     g_followPaused = FALSE;
-    if (g_follow)
-        CenterOnPlayer(cr.right, cr.bottom); // 열 때마다 내 위치를 가운데로(배율은 그대로)
+    CenterOnPlayer(cr.right, cr.bottom); // R 로 열 때마다 내 위치를 가운데로(배율은 그대로)
     UpdateTitle();
 
     ShowWindow(g_wnd, SW_SHOW);
@@ -867,7 +873,11 @@ static void ToggleMap(void)
         HideMap();
     else
     {
-        // 열려 있지만 게임 뒤에 가려져 있으면 닫지 말고 앞으로 가져온다
+        // 열려 있지만 게임 뒤에 가려져 있으면 닫지 말고 앞으로 가져온다(내 위치를 가운데로)
+        RECT cr;
+        GetClientRect(g_wnd, &cr);
+        g_followPaused = FALSE;
+        CenterOnPlayer(cr.right, cr.bottom);
         SetForegroundWindow(g_wnd);
         Redraw(g_wnd);
     }

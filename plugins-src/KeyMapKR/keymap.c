@@ -38,27 +38,27 @@ static SRWLOCK g_mapLock = SRWLOCK_INIT;
 
 // ── 후크 ─────────────────────────────────────────────────────────────────────
 
-/// 이 프로세스의 '게임 본창이 아닌' 창(세계지도, ≡ 메뉴, 메시지 상자 등)이 맨 앞이면 TRUE.
-/// GetAsyncKeyState 는 포커스와 상관없이 키를 돌려주므로, 그때 게임이 지도 창 위의
-/// 클릭·드래그·Esc 를 자기 입력으로 받지 않도록 막는 데 쓴다.
-static BOOL PluginWindowInFront(void)
+/// 게임 본창이 맨 앞이 아니면 TRUE. GetAsyncKeyState 는 포커스와 상관없이 키를 돌려주므로,
+/// 게임은 원래 다른 프로그램(메신저·브라우저 등)에서 친 키나 클릭까지 자기 입력으로 받는다.
+/// 이 프로세스의 다른 창(세계지도, ≡ 메뉴, 메시지 상자 등)이 앞일 때도 마찬가지로 막는다.
+static BOOL GameNotInFront(void)
 {
-    static HWND s_lastFg;
+    static HWND s_lastFg = (HWND)-1;
     static BOOL s_lastResult;
 
     HWND fg = GetForegroundWindow();
     if (fg == s_lastFg)
         return s_lastResult;
 
-    BOOL result = FALSE;
+    BOOL result = TRUE;
     DWORD pid = 0;
     if (fg)
         GetWindowThreadProcessId(fg, &pid);
     if (pid == GetCurrentProcessId())
     {
         wchar_t cls[64];
-        if (!GetClassNameW(fg, cls, 64) || wcscmp(cls, L"KT_DK4_PK_HD_WINDOW_NAME") != 0)
-            result = TRUE;
+        if (GetClassNameW(fg, cls, 64) && wcscmp(cls, L"KT_DK4_PK_HD_WINDOW_NAME") == 0)
+            result = FALSE;
     }
     s_lastFg = fg;
     s_lastResult = result;
@@ -70,7 +70,7 @@ static SHORT WINAPI HookedGetAsyncKeyState(int vKey)
     if (vKey < 0 || vKey > 255)
         return g_orig(vKey);
 
-    if (PluginWindowInFront())
+    if (GameNotInFront())
     {
         g_orig(vKey); // '마지막 호출 이후 눌렸음' 비트를 비워 둔다(닫은 뒤 한꺼번에 먹지 않게)
         return 0;
