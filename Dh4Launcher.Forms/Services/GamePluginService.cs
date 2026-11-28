@@ -19,7 +19,7 @@ public class GamePluginService : IGamePluginService
     /// <summary>런처와 함께 배포하는 플러그인. SampleUtilKR(예제)은 넣지 않는다.</summary>
     private static readonly string[] Plugins =
         ["MenuUtilKR.plugin", "KeyMapKR.plugin", "WorldMapKR.plugin", "SaveKeyKR.plugin", "SkipIntroKR.plugin",
-         "RoutePanelKR.plugin"];
+         "RoutePanelKR.plugin", "FastForwardKR.plugin"];
 
     // 우리 로더에는 플러그인 폴더 경로 서식 문자열이 UTF-16 으로 들어 있다(Dh4Loader).
     private static readonly byte[] LoaderMarker = Encoding.Unicode.GetBytes(@"\DK4HDUtil");

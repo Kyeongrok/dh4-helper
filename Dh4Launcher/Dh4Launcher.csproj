@@ -55,5 +55,7 @@
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <None Include="$(PluginBuildDir)RoutePanelKR\Release\RoutePanelKR.plugin" Condition="Exists('$(PluginBuildDir)RoutePanelKR\Release\RoutePanelKR.plugin')" Link="plugins\RoutePanelKR.plugin"
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)FastForwardKR\Release\FastForwardKR.plugin" Condition="Exists('$(PluginBuildDir)FastForwardKR\Release\FastForwardKR.plugin')" Link="plugins\FastForwardKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>
