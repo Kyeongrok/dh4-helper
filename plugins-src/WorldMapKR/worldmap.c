@@ -51,12 +51,13 @@
 static const wchar_t* kClass = L"Dh4WorldMapKR";
 #define WM_APP_FOLLOW (WM_APP + 2)
 #define WM_APP_STOPSAIL (WM_APP + 4)   // WM_APP + 3 = WM_APP_AUTOSAIL (autosail.h)
-static const wchar_t* kTitleFmt = L"세계지도 [배율 %d%%]  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · F: 내 위치 가운데 고정 [%s] · R/Esc: 닫기";
+static const wchar_t* kTitleFmt = L"세계지도 [배율 %d%%]  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · F: 내 위치 가운데 고정 [%s] · C: 구름 [%s] · R/Esc: 닫기";
 
 // 내 위치 가운데 고정(기본 켜짐). 켜져 있으면 지도를 열 때와 배가 움직일 때 내 위치를
 // 화면 가운데에 둔다. 드래그·더블클릭으로 직접 옮기면 잠시 멈추고, Space·F 나 지도를
 // 다시 열면 이어서 따라간다. 설정은 DK4HDUtil\worldmap.ini [WorldMap] Follow=1/0.
 static BOOL g_follow = TRUE;
+static BOOL g_clouds = TRUE;     // 구름 효과(C 키, worldmap.ini Clouds=1/0)
 static BOOL g_followPaused;
 
 static HINSTANCE g_inst;
@@ -566,6 +567,14 @@ static void LoadFollow(void)
     wchar_t path[MAX_PATH];
     IniPath(path, MAX_PATH);
     g_follow = GetPrivateProfileIntW(L"WorldMap", L"Follow", 1, path) != 0;
+    g_clouds = GetPrivateProfileIntW(L"WorldMap", L"Clouds", 1, path) != 0;
+}
+
+static void SaveClouds(void)
+{
+    wchar_t path[MAX_PATH];
+    IniPath(path, MAX_PATH);
+    WritePrivateProfileStringW(L"WorldMap", L"Clouds", g_clouds ? L"1" : L"0", path);
 }
 
 static void SaveFollow(void)
@@ -580,7 +589,8 @@ static void UpdateTitle(void)
     // 배율 100% = 타일 원본 크기(칸당 32px)
     static wchar_t last[256];
     wchar_t t[256];
-    _snwprintf(t, 256, kTitleFmt, (int)(g_scale * 100.0 / TILE + 0.5), g_follow ? L"켬" : L"끔");
+    _snwprintf(t, 256, kTitleFmt, (int)(g_scale * 100.0 / TILE + 0.5), g_follow ? L"켬" : L"끔",
+               g_clouds ? L"켬" : L"끔");
     t[255] = 0;
     if (g_wnd && wcscmp(t, last) != 0)
     {
@@ -593,6 +603,218 @@ static void UpdateTitle(void)
 static BOOL Following(void)
 {
     return g_follow && !g_followPaused;
+}
+
+// ── 구름 (게임의 Weather.dk4) ────────────────────────────────────────────────
+//
+// Weather.dk4(GT1G) 텍스처 5~10 이 바다 화면에 떠다니는 구름 그림이다(흰/회색 x 큰·중간·작은).
+// 지도 위에 반투명으로 얹고 바다에 옅은 그림자를 드리운다. 구름은 화면 크기의 '하늘'에 떠 있고
+// 바람에 천천히 흘러간다. 지도를 옮기면 지도보다 덜 움직여(칸당 몇 px) 높은 하늘처럼 보이고,
+// 확대·축소해도 튀지 않는다. 지명·항로·내 배보다 아래에 그려 글씨를 가리지 않는다.
+
+typedef struct { UINT32* px; int w, h; } Sprite;   // premultiplied ARGB
+
+#define CLOUD_TEX_FIRST 5
+#define CLOUD_KINDS     6
+#define CLOUD_N         14
+#define SKY_MARGIN      420
+
+typedef struct { float x, y; int kind; int size; float alpha; Sprite img; } Cloud;
+
+static Sprite g_cloudSrc[CLOUD_KINDS];
+static BOOL g_cloudLoaded, g_cloudFailed;
+static Cloud g_cloud[CLOUD_N];
+static int g_skyW, g_skyH;
+
+/// GT1G 파일 f 의 index 번째 BC3 텍스처를 premultiplied ARGB 로.
+static BOOL LoadG1T(const BYTE* f, DWORD n, int index, Sprite* out)
+{
+    if (!f || n < 0x20 || memcmp(f, "GT1G", 4) != 0)
+        return FALSE;
+    UINT32 tableOff = *(const UINT32*)(f + 0x0C), count = *(const UINT32*)(f + 0x10);
+    if ((UINT32)index >= count || tableOff + 4 * (index + 1) > n)
+        return FALSE;
+    UINT32 t = tableOff + *(const UINT32*)(f + tableOff + 4 * index);
+    if (t + 0x20 >= n || f[t + 1] != 0x5B)
+        return FALSE;
+    UINT32 w, h, data;
+    BYTE dim = f[t + 2];
+    if (dim)
+    {
+        w = 1u << (dim & 15);
+        h = 1u << (dim >> 4);
+        data = t + 8;
+    }
+    else
+    {
+        UINT32 ext = *(const UINT32*)(f + t + 8);
+        w = *(const UINT32*)(f + t + 8 + 0x0C);
+        h = *(const UINT32*)(f + t + 8 + 0x10);
+        data = t + 8 + ext;
+    }
+    if (!w || !h || (w & 3) || (h & 3) || w > 4096 || h > 4096 || (UINT64)data + (UINT64)w * h > n)
+        return FALSE;
+    UINT32* px = (UINT32*)malloc(sizeof(UINT32) * w * h);
+    if (!px)
+        return FALSE;
+    DecodeBc3(f + data, (int)w, (int)h, px);
+    for (UINT32 i = 0; i < w * h; i++)
+    {
+        UINT32 c = px[i], a = c >> 24;
+        px[i] = (a << 24) | ((((c >> 16) & 255) * a / 255) << 16)
+              | ((((c >> 8) & 255) * a / 255) << 8) | ((c & 255) * a / 255);
+    }
+    out->px = px;
+    out->w = (int)w;
+    out->h = (int)h;
+    return TRUE;
+}
+
+/// src 를 너비 dw 로 줄인(늘린) 새 그림. 상자 평균이라 줄여도 부드럽다.
+static BOOL ScaleSprite(const Sprite* src, int dw, Sprite* out)
+{
+    int dh = src->h * dw / src->w;
+    if (dw < 4 || dh < 4)
+        return FALSE;
+    UINT32* px = (UINT32*)malloc(sizeof(UINT32) * dw * dh);
+    if (!px)
+        return FALSE;
+    for (int y = 0; y < dh; y++)
+    {
+        int sy0 = y * src->h / dh, sy1 = (y + 1) * src->h / dh;
+        if (sy1 <= sy0) sy1 = sy0 + 1;
+        for (int x = 0; x < dw; x++)
+        {
+            int sx0 = x * src->w / dw, sx1 = (x + 1) * src->w / dw;
+            if (sx1 <= sx0) sx1 = sx0 + 1;
+            UINT32 a = 0, r = 0, g = 0, bb = 0, cnt = 0;
+            for (int yy = sy0; yy < sy1; yy++)
+                for (int xx = sx0; xx < sx1; xx++)
+                {
+                    UINT32 c = src->px[yy * src->w + xx];
+                    a += c >> 24; r += (c >> 16) & 255; g += (c >> 8) & 255; bb += c & 255; cnt++;
+                }
+            px[y * dw + x] = ((a / cnt) << 24) | ((r / cnt) << 16) | ((g / cnt) << 8) | (bb / cnt);
+        }
+    }
+    out->px = px;
+    out->w = dw;
+    out->h = dh;
+    return TRUE;
+}
+
+static BOOL LoadClouds(void)
+{
+    if (g_cloudLoaded) return TRUE;
+    if (g_cloudFailed) return FALSE;
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    GameDir(dir, MAX_PATH);
+    _snwprintf(path, MAX_PATH, L"%s\\Weather.dk4", dir);
+    path[MAX_PATH - 1] = 0;
+    DWORD n = 0;
+    BYTE* f = ReadAll(path, &n);
+    BOOL ok = f != NULL;
+    for (int k = 0; ok && k < CLOUD_KINDS; k++)
+        ok = LoadG1T(f, n, CLOUD_TEX_FIRST + k, &g_cloudSrc[k]);
+    free(f);
+    if (!ok)
+    {
+        g_cloudFailed = TRUE;
+        Dh4Log(TAG, L"Weather.dk4 구름 그림을 읽지 못했다 — 구름 효과는 끈다");
+        return FALSE;
+    }
+    g_cloudLoaded = TRUE;
+    return TRUE;
+}
+
+/// 하늘(화면 + 여백) 크기가 바뀌면 구름을 새로 흩뿌린다. 같은 크기면 같은 배치(고정 시드).
+static void LayoutClouds(int w, int h)
+{
+    int sw = w + 2 * SKY_MARGIN, sh = h + 2 * SKY_MARGIN;
+    if (sw == g_skyW && sh == g_skyH)
+        return;
+    g_skyW = sw;
+    g_skyH = sh;
+    UINT32 seed = 0x1234567u;
+#define RND() (seed = seed * 1103515245u + 12345u, (seed >> 8) & 0xFFFF)
+    for (int i = 0; i < CLOUD_N; i++)
+    {
+        Cloud* c = &g_cloud[i];
+        free(c->img.px);
+        c->img.px = NULL;
+        c->x = (float)(RND() % sw);
+        c->y = (float)(RND() % sh);
+        // 흰 구름이 더 많게: 0,2,4 = 흰색, 1,3,5 = 회색
+        int big = RND() % 3;                  // 0 큰, 1 중간, 2 작은
+        int gray = (RND() % 3) == 0;
+        c->kind = big * 2 + gray;
+        int base = big == 0 ? 300 : big == 1 ? 240 : 120;
+        c->size = base + (int)(RND() % (base / 2));
+        c->alpha = 0.68f + (RND() % 18) / 100.0f;
+        ScaleSprite(&g_cloudSrc[c->kind], c->size, &c->img);
+    }
+#undef RND
+}
+
+static void DrawClouds(int w, int h)
+{
+    if (!g_clouds || !g_px || !LoadClouds())
+        return;
+    LayoutClouds(w, h);
+
+    double t = GetTickCount64() / 1000.0;
+    // 바람(px/초)과 시차: 지도 가운데가 한 칸 움직일 때 구름은 6px 움직인다
+    double cxCells = g_ox + w / g_scale / 2, cyCells = g_oy + h / g_scale / 2;
+    double shiftX = t * 14.0 - cxCells * 6.0, shiftY = t * 3.0 - cyCells * 6.0;
+
+    for (int pass = 0; pass < 2; pass++)   // 0 = 그림자, 1 = 구름
+    {
+        for (int i = 0; i < CLOUD_N; i++)
+        {
+            const Cloud* c = &g_cloud[i];
+            if (!c->img.px) continue;
+            double fx = fmod(c->x + shiftX, (double)g_skyW), fy = fmod(c->y + shiftY, (double)g_skyH);
+            if (fx < 0) fx += g_skyW;
+            if (fy < 0) fy += g_skyH;
+            int x0 = (int)fx - SKY_MARGIN, y0 = (int)fy - SKY_MARGIN;
+            if (pass == 0) { x0 += c->size / 8; y0 += c->size / 5; }   // 그림자는 오른쪽 아래로
+            int am = (int)(c->alpha * 256);
+            for (int y = 0; y < c->img.h; y++)
+            {
+                int dy = y0 + y;
+                if (dy < 0 || dy >= h) continue;
+                const UINT32* srow = c->img.px + (size_t)y * c->img.w;
+                UINT32* drow = g_px + (size_t)dy * w;
+                for (int x = 0; x < c->img.w; x++)
+                {
+                    int dx = x0 + x;
+                    if (dx < 0 || dx >= w) continue;
+                    UINT32 sp = srow[x], a = sp >> 24;
+                    if (!a) continue;
+                    UINT32 d = drow[dx];
+                    if (pass == 0)
+                    {
+                        // 그림자: 최대 20% 어둡게
+                        UINT32 k = 256 - (a * am / 256) * 52 / 256;
+                        UINT32 rb = ((d & 0x00FF00FFu) * k >> 8) & 0x00FF00FFu;
+                        UINT32 g = ((d & 0x0000FF00u) * k >> 8) & 0x0000FF00u;
+                        drow[dx] = rb | g;
+                    }
+                    else
+                    {
+                        UINT32 sa = a * am >> 8;   // 투명도까지 곱한 알파
+                        UINT32 sr = ((sp >> 16) & 255) * am >> 8, sg = ((sp >> 8) & 255) * am >> 8,
+                               sb = (sp & 255) * am >> 8;
+                        UINT32 ia = 255 - sa;
+                        UINT32 r = sr + ((d >> 16) & 255) * ia / 255;
+                        UINT32 g = sg + ((d >> 8) & 255) * ia / 255;
+                        UINT32 bl = sb + (d & 255) * ia / 255;
+                        drow[dx] = (r > 255 ? 255 : r) << 16 | (g > 255 ? 255 : g) << 8 | (bl > 255 ? 255 : bl);
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ── 렌더 ─────────────────────────────────────────────────────────────────────
@@ -1280,6 +1502,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         else if (wp == 'F')
             PostMessageW(hwnd, WM_APP_FOLLOW, 0, 0);
+        else if (wp == 'C')
+        {
+            g_clouds = !g_clouds;
+            SaveClouds();
+            Redraw(hwnd);
+        }
         return 0;
 
     case WM_SIZE:
@@ -1361,6 +1589,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             EnsureBuffer(dc, cr.right, cr.bottom);
             Render(cr.right, cr.bottom);
+            DrawClouds(cr.right, cr.bottom);
             GdiFlush();
             DrawPorts(cr.right, cr.bottom);
             DrawRoute(cr.right, cr.bottom);
@@ -1396,6 +1625,10 @@ static VOID CALLBACK HotkeyTimer(HWND hwnd, UINT msg, UINT_PTR id, DWORD t)
     wasDown = down;
 
     AutoSailTick(); // 자동 항해 조타(30ms 마다)
+
+    static int cloudTick;
+    if (g_clouds && !g_cloudFailed && IsWindowVisible(hwnd) && !IsIconic(hwnd) && (++cloudTick & 1))
+        InvalidateRect(hwnd, NULL, FALSE); // 구름이 흘러가게(약 16fps)
 
     // 지도가 열려 있는 동안 배가 움직이면 다시 그린다(0.3초마다 확인)
     static int tick;
