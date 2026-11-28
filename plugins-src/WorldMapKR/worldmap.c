@@ -2,6 +2,8 @@
 //
 // 게임 폴더의 World.dat(2500x1250 칸, 칸당 uint16 타일 번호)와 Chip.DK4(타일 아틀라스,
 // G1T/BC3 512x2048 = 32px 타일 16열 x 64행)를 직접 읽어 실제 게임 타일로 그린다.
+// 아틀라스의 바다 부분은 투명하고, 게임은 그 아래에 Chip.DK4 의 5번째 텍스처(512x512
+// 바다, 16칸마다 반복)를 깐다. 여기서도 같은 방식으로 합성한다.
 // 게임 렌더링(D3D11)에는 손대지 않고, 게임 창을 소유자로 하는 별도 창을 띄운다.
 //
 //   R            지도 열기/닫기 (게임 창이나 지도 창이 앞에 있을 때)
@@ -9,7 +11,8 @@
 //   휠           커서 기준 확대/축소
 //   왼쪽 드래그  지도 이동 (동서는 이어져 있다)
 //   더블클릭     전체 보기
-//   Space        내 위치로 (열 때도 내 위치를 가운데 둔다)
+//   Space        내 위치로 (가운데 고정이 켜져 있으면 다시 따라간다)
+//   F            내 위치 가운데 고정 켜기/끄기 (기본 켜짐, worldmap.ini 에 저장)
 //
 // 내 위치: 게임 메모리의 함대 표(DK4HD_kr.exe v1.0.2, exe+0x42BAF58, 200바이트 x 63개)의
 // 0번이 플레이어 함대다. 레코드 +0x58 에 int32 x, y (칸 x 16) 가 있다. 입항 중에도 그 항구
@@ -27,6 +30,7 @@
 #include "dh4log.h"
 #include "dh4menu.h"
 #include "ports.h"
+#include "autosail.h"
 
 #define TAG L"WorldMap"
 
@@ -36,14 +40,24 @@
 #define TILE_COUNT 1024
 #define ATLAS_COLS 16
 
-#define SEA_COLOR 0xFF28465Fu   // 0xAARRGGBB, 타일 투명부 아래 바다색
+#define SEA_COLOR 0xFF2A94BDu   // 0xAARRGGBB, 바다 텍스처를 못 읽었을 때 바다색(텍스처 평균)
+#define SEA_TEX_INDEX 4         // Chip.DK4 의 5번째 텍스처 = 512x512 바다(이음매 없이 반복)
+#define SEA_CELLS 16            // 바다 텍스처 한 장이 덮는 칸 수(512px / 32px)
 #define OUT_COLOR 0xFF10161Cu   // 지도 바깥(남북 끝 너머)
 
 #define TOGGLE_VK 'R'
 #define WM_APP_TOGGLE (WM_APP + 1)
 
 static const wchar_t* kClass = L"Dh4WorldMapKR";
-static const wchar_t* kTitle = L"세계지도  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · R/Esc: 닫기";
+#define WM_APP_FOLLOW (WM_APP + 2)
+#define WM_APP_STOPSAIL (WM_APP + 4)   // WM_APP + 3 = WM_APP_AUTOSAIL (autosail.h)
+static const wchar_t* kTitleFmt = L"세계지도  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · F: 내 위치 가운데 고정 [%s] · R/Esc: 닫기";
+
+// 내 위치 가운데 고정(기본 켜짐). 켜져 있으면 지도를 열 때와 배가 움직일 때 내 위치를
+// 화면 가운데에 둔다. 드래그·더블클릭으로 직접 옮기면 잠시 멈추고, Space·F 나 지도를
+// 다시 열면 이어서 따라간다. 설정은 DK4HDUtil\worldmap.ini [WorldMap] Follow=1/0.
+static BOOL g_follow = TRUE;
+static BOOL g_followPaused;
 
 static HINSTANCE g_inst;
 static HWND g_wnd;
@@ -52,11 +66,15 @@ static HWND g_game;
 // 데이터
 static BOOL g_loaded, g_loadFailed;
 static UINT16* g_cells;        // MAP_W*MAP_H
-static UINT32* g_tiles;        // TILE_COUNT * TILE*TILE, 바다색 위에 합성된 불투명 BGRA
-static UINT32 g_avg[TILE_COUNT];
+static UINT32* g_tiles;        // TILE_COUNT * TILE*TILE, 알파를 곱한(premultiplied) ARGB
+static UINT32 g_avg[TILE_COUNT]; // 타일 평균(premultiplied)
 // 축소용 타일(밉맵): g_mip[k] = 한 변 (TILE >> k) px 타일들. k=0 은 g_tiles 원본.
 #define MIP_LEVELS 5           // 32, 16, 8, 4, 2
 static UINT32* g_mip[MIP_LEVELS];
+// 바다 텍스처: 게임은 타일 아틀라스의 투명한 부분 아래에 이 텍스처를 깔아 바다를 그린다.
+// g_sea[k] = 한 변 SEA_CELLS * (TILE >> k) px, 불투명.
+static UINT32* g_sea[MIP_LEVELS];
+static UINT32 g_seaAvg = SEA_COLOR;
 
 // 뷰: 화면 (sx,sy) ↔ 지도 칸 (ox + sx/scale, oy + sy/scale)
 static double g_scale, g_ox, g_oy;
@@ -167,6 +185,82 @@ static void DecodeBc3(const BYTE* src, int w, int h, UINT32* dst /* 0xAARRGGBB *
 
 // ── 데이터 준비 ──────────────────────────────────────────────────────────────
 
+// 네 픽셀 평균(알파 포함, 채널별)
+static UINT32 Avg4(UINT32 a, UINT32 b, UINT32 c, UINT32 d)
+{
+    UINT32 out = 0;
+    for (int sh = 0; sh < 32; sh += 8)
+    {
+        UINT32 v = (((a >> sh) & 255) + ((b >> sh) & 255) + ((c >> sh) & 255) + ((d >> sh) & 255)) / 4;
+        out |= v << sh;
+    }
+    return out;
+}
+
+// premultiplied 타일 픽셀 t 를 불투명 바다 픽셀 위에 얹는다
+static __forceinline UINT32 Over(UINT32 t, UINT32 sea)
+{
+    UINT32 a = t >> 24;
+    if (a == 255) return t;
+    UINT32 ia = 255 - a;
+    UINT32 rb = ((sea & 0x00FF00FFu) * ia >> 8) & 0x00FF00FFu;
+    UINT32 g = ((sea & 0x0000FF00u) * ia >> 8) & 0x0000FF00u;
+    return 0xFF000000u | ((t & 0x00FFFFFFu) + rb + g);
+}
+
+/// Chip.DK4 의 바다 텍스처(SEA_TEX_INDEX, 512x512)를 읽어 밉맵까지 만든다. 실패하면 단색.
+static void LoadSea(const BYTE* chip, DWORD n)
+{
+    const int full = SEA_CELLS * TILE;
+    UINT32* tex = NULL;
+    if (chip && n > 0x20)
+    {
+        UINT32 tableOff = *(const UINT32*)(chip + 0x0C);
+        UINT32 count = *(const UINT32*)(chip + 0x10);
+        if (count > SEA_TEX_INDEX && tableOff + 4 * (SEA_TEX_INDEX + 1) <= n)
+        {
+            UINT32 tb = tableOff + *(const UINT32*)(chip + tableOff + 4 * SEA_TEX_INDEX);
+            if (tb + 0x14 < n)
+            {
+                BYTE dim = chip[tb + 2];
+                int w = 1 << (dim & 15), h = 1 << ((dim >> 4) & 15);
+                if (w == full && h == full && (UINT64)tb + 0x14 + (UINT64)w * h <= n
+                    && (tex = (UINT32*)malloc(sizeof(UINT32) * w * h)) != NULL)
+                {
+                    DecodeBc3(chip + tb + 0x14, w, h, tex);
+                    for (int i = 0; i < w * h; i++) tex[i] |= 0xFF000000u;
+                }
+            }
+        }
+    }
+    if (!tex)
+    {
+        Dh4Log(TAG, L"Chip.DK4 바다 텍스처를 읽지 못해 단색 바다로 그린다");
+        tex = (UINT32*)malloc(sizeof(UINT32) * full * full);
+        if (!tex) return;
+        for (int i = 0; i < full * full; i++) tex[i] = SEA_COLOR;
+    }
+    g_sea[0] = tex;
+    for (int k = 1; k < MIP_LEVELS; k++)
+    {
+        int ps = full >> (k - 1), cs = full >> k;
+        const UINT32* s = g_sea[k - 1];
+        g_sea[k] = (UINT32*)malloc(sizeof(UINT32) * cs * cs);
+        if (!g_sea[k]) { g_sea[k] = NULL; break; }
+        for (int y = 0; y < cs; y++)
+            for (int x = 0; x < cs; x++)
+                g_sea[k][y * cs + x] = Avg4(s[2 * y * ps + 2 * x], s[2 * y * ps + 2 * x + 1],
+                                            s[(2 * y + 1) * ps + 2 * x], s[(2 * y + 1) * ps + 2 * x + 1]);
+    }
+    UINT64 r = 0, g = 0, b = 0;
+    for (int i = 0; i < full * full; i++)
+    {
+        r += (tex[i] >> 16) & 255; g += (tex[i] >> 8) & 255; b += tex[i] & 255;
+    }
+    UINT64 N = (UINT64)full * full;
+    g_seaAvg = 0xFF000000u | ((UINT32)(r / N) << 16) | ((UINT32)(g / N) << 8) | (UINT32)(b / N);
+}
+
 static BOOL LoadData(void)
 {
     if (g_loaded) return TRUE;
@@ -217,11 +311,11 @@ static BOOL LoadData(void)
                             for (int x = 0; x < TILE; x++)
                             {
                                 UINT32 c = atlas[(ay + y) * w + ax + x];
-                                int a = c >> 24, ba = 255 - a;
-                                int r = (((c >> 16) & 255) * a + ((SEA_COLOR >> 16) & 255) * ba) / 255;
-                                int g = (((c >> 8) & 255) * a + ((SEA_COLOR >> 8) & 255) * ba) / 255;
-                                int b = ((c & 255) * a + (SEA_COLOR & 255) * ba) / 255;
-                                t[y * TILE + x] = 0xFF000000u | (r << 16) | (g << 8) | b;
+                                UINT32 a = c >> 24;
+                                UINT32 r = ((c >> 16) & 255) * a / 255;
+                                UINT32 g = ((c >> 8) & 255) * a / 255;
+                                UINT32 b = (c & 255) * a / 255;
+                                t[y * TILE + x] = (a << 24) | (r << 16) | (g << 8) | b;
                             }
                     }
                     free(atlas);
@@ -230,6 +324,7 @@ static BOOL LoadData(void)
             }
         }
     }
+    LoadSea(chip, atlasOk ? n : 0);
     free(chip);
 
     if (!atlasOk)
@@ -237,7 +332,7 @@ static BOOL LoadData(void)
         Dh4Log(TAG, L"Chip.DK4 를 읽지 못해 단색으로 그린다");
         for (int v = 0; v < TILE_COUNT; v++)
         {
-            UINT32 c = (v == 0 || v == 1 || v == 16 || v == 17) ? SEA_COLOR : 0xFF8A8F4Au;
+            UINT32 c = (v == 0 || v == 1 || v == 16 || v == 17) ? 0 : 0xFF8A8F4Au; // 바다는 투명
             UINT32* t = g_tiles + (size_t)v * TILE * TILE;
             for (int i = 0; i < TILE * TILE; i++) t[i] = c;
         }
@@ -247,13 +342,13 @@ static BOOL LoadData(void)
     for (int v = 0; v < TILE_COUNT; v++)
     {
         UINT32* t = g_tiles + (size_t)v * TILE * TILE;
-        UINT64 r = 0, g = 0, b = 0;
+        UINT64 a = 0, r = 0, g = 0, b = 0;
         for (int i = 0; i < TILE * TILE; i++)
         {
-            r += (t[i] >> 16) & 255; g += (t[i] >> 8) & 255; b += t[i] & 255;
+            a += t[i] >> 24; r += (t[i] >> 16) & 255; g += (t[i] >> 8) & 255; b += t[i] & 255;
         }
         int N = TILE * TILE;
-        g_avg[v] = 0xFF000000u | ((UINT32)(r / N) << 16) | ((UINT32)(g / N) << 8) | (UINT32)(b / N);
+        g_avg[v] = ((UINT32)(a / N) << 24) | ((UINT32)(r / N) << 16) | ((UINT32)(g / N) << 8) | (UINT32)(b / N);
     }
 
     // 밉맵: 한 단계마다 2x2 평균으로 반씩 줄인다
@@ -272,10 +367,7 @@ static BOOL LoadData(void)
                 {
                     UINT32 a = src[(2 * y) * ps + 2 * x], b = src[(2 * y) * ps + 2 * x + 1];
                     UINT32 c = src[(2 * y + 1) * ps + 2 * x], d = src[(2 * y + 1) * ps + 2 * x + 1];
-                    UINT32 r = (((a >> 16) & 255) + ((b >> 16) & 255) + ((c >> 16) & 255) + ((d >> 16) & 255)) / 4;
-                    UINT32 g = (((a >> 8) & 255) + ((b >> 8) & 255) + ((c >> 8) & 255) + ((d >> 8) & 255)) / 4;
-                    UINT32 bl = ((a & 255) + (b & 255) + (c & 255) + (d & 255)) / 4;
-                    dst[y * cs + x] = 0xFF000000u | (r << 16) | (g << 8) | bl;
+                    dst[y * cs + x] = Avg4(a, b, c, d);
                 }
         }
     }
@@ -285,7 +377,80 @@ static BOOL LoadData(void)
     return TRUE;
 }
 
+static BOOL PosSupported(void);
+
+/// 자동 항해 준비(처음 지도를 열 때 한 번). 내 위치를 못 읽는 버전이면 하지 않는다.
+static void InitAutoSail(void)
+{
+    static BOOL tried;
+    if (tried || !g_loaded || !PosSupported()) return;
+    tried = TRUE;
+    BYTE alpha[TILE_COUNT];
+    for (int v = 0; v < TILE_COUNT; v++) alpha[v] = (BYTE)(g_avg[v] >> 24);
+    AutoSailInit(g_wnd, g_cells, alpha);
+}
+
+// 자동 항해 경로(노란 점선)와 목적지 표시
+static void DrawRoute(int w, int h)
+{
+    static POINT pts[2048];
+    int n = AutoSailCopyPath(pts, 2048);
+    if (n < 2) return;
+    (void)h;
+    HPEN shadow = CreatePen(PS_SOLID, 4, RGB(30, 20, 10));
+    HPEN pen = CreatePen(PS_DOT, 1, RGB(255, 225, 60));
+    HGDIOBJ old = SelectObject(g_memDC, shadow);
+    SetBkMode(g_memDC, TRANSPARENT);
+    for (int pass = 0; pass < 2; pass++)
+    {
+        SelectObject(g_memDC, pass ? pen : shadow);
+        // 동서가 이어져 있으니 앞 점 기준으로 x 를 풀어서 그린다. 화면 한 바퀴 앞뒤도 그린다.
+        for (int wrap = -1; wrap <= 1; wrap++)
+        {
+            double ux = pts[0].x;
+            MoveToEx(g_memDC, (int)((ux + 0.5 + wrap * MAP_W - g_ox) * g_scale),
+                     (int)((pts[0].y + 0.5 - g_oy) * g_scale), NULL);
+            for (int i = 1; i < n; i++)
+            {
+                double d = pts[i].x - pts[i - 1].x;
+                if (d > MAP_W / 2) d -= MAP_W;
+                if (d < -MAP_W / 2) d += MAP_W;
+                ux += d;
+                LineTo(g_memDC, (int)((ux + 0.5 + wrap * MAP_W - g_ox) * g_scale),
+                       (int)((pts[i].y + 0.5 - g_oy) * g_scale));
+            }
+        }
+    }
+    (void)w;
+    SelectObject(g_memDC, old);
+    DeleteObject(shadow);
+    DeleteObject(pen);
+}
+
+// 화면 아래 상태 줄(자동 항해 중이거나 방금 끝났을 때)
+static void DrawStatus(int w, int h)
+{
+    wchar_t t[160];
+    double dx, dy;
+    if (!AutoSailStatus(t, 160, &dx, &dy)) return;
+    HGDIOBJ oldFont = SelectObject(g_memDC, g_font);
+    SIZE sz;
+    int len = (int)wcslen(t);
+    GetTextExtentPoint32W(g_memDC, t, len, &sz);
+    RECT r = { 8, h - sz.cy - 16, 8 + sz.cx + 20, h - 6 };
+    HBRUSH bg = CreateSolidBrush(RGB(30, 22, 12));
+    FillRect(g_memDC, &r, bg);
+    DeleteObject(bg);
+    SetBkMode(g_memDC, TRANSPARENT);
+    SetTextColor(g_memDC, RGB(255, 225, 90));
+    TextOutW(g_memDC, r.left + 10, r.top + 5, t, len);
+    SelectObject(g_memDC, oldFont);
+    (void)w;
+}
+
 // ── 뷰 ───────────────────────────────────────────────────────────────────────
+
+#define MAX_SCALE 128   // 칸당 최대 128px (타일 원본 32px 의 4배)
 
 static double FitScale(int cw, int ch)
 {
@@ -298,7 +463,7 @@ static void ClampView(int cw, int ch)
 {
     double fit = FitScale(cw, ch);
     if (g_scale < fit) g_scale = fit;
-    if (g_scale > 48) g_scale = 48;
+    if (g_scale > MAX_SCALE) g_scale = MAX_SCALE;
 
     // 동서는 이어지므로 ox 는 감기만 한다
     g_ox = fmod(g_ox, (double)MAP_W);
@@ -354,7 +519,7 @@ static BOOL PosSupported(void)
 }
 
 /// 플레이어 함대 위치(칸 단위). 게임 시작 전(좌표가 0)이면 FALSE.
-static BOOL PlayerPos(double* x, double* y)
+BOOL PlayerPos(double* x, double* y)
 {
     if (!PosSupported())
         return FALSE;
@@ -377,6 +542,44 @@ static BOOL CenterOnPlayer(int cw, int ch)
     g_oy = py - ch / g_scale / 2;
     ClampView(cw, ch);
     return TRUE;
+}
+
+// ── 가운데 고정 설정 ─────────────────────────────────────────────────────────
+
+static void IniPath(wchar_t* out, size_t cch)
+{
+    wchar_t dir[MAX_PATH];
+    Dh4UtilDir(dir, MAX_PATH);
+    _snwprintf(out, cch, L"%s\\worldmap.ini", dir);
+    out[cch - 1] = 0;
+}
+
+static void LoadFollow(void)
+{
+    wchar_t path[MAX_PATH];
+    IniPath(path, MAX_PATH);
+    g_follow = GetPrivateProfileIntW(L"WorldMap", L"Follow", 1, path) != 0;
+}
+
+static void SaveFollow(void)
+{
+    wchar_t path[MAX_PATH];
+    IniPath(path, MAX_PATH);
+    WritePrivateProfileStringW(L"WorldMap", L"Follow", g_follow ? L"1" : L"0", path);
+}
+
+static void UpdateTitle(void)
+{
+    wchar_t t[256];
+    _snwprintf(t, 256, kTitleFmt, g_follow ? L"켬" : L"끔");
+    t[255] = 0;
+    if (g_wnd) SetWindowTextW(g_wnd, t);
+}
+
+/// 지금 내 위치를 따라가야 하는가
+static BOOL Following(void)
+{
+    return g_follow && !g_followPaused;
 }
 
 // ── 렌더 ─────────────────────────────────────────────────────────────────────
@@ -419,7 +622,8 @@ static void Render(int w, int h)
     // 열마다 지도 x 칸과 타일 안 x 픽셀을 미리 구한다
     int* colCell = (int*)malloc(sizeof(int) * w);
     int* colSub = (int*)malloc(sizeof(int) * w);
-    if (!colCell || !colSub) { free(colCell); free(colSub); return; }
+    int* colSea = (int*)malloc(sizeof(int) * w);
+    if (!colCell || !colSub || !colSea) { free(colCell); free(colSub); free(colSea); return; }
     for (int sx = 0; sx < w; sx++)
     {
         double wx = g_ox + (sx + 0.5) / g_scale;
@@ -429,7 +633,11 @@ static void Render(int w, int h)
         colCell[sx] = cx;
         int sub = (int)((wx - fx) * (ts ? ts : 1));
         colSub[sx] = sub < 0 ? 0 : (ts && sub > ts - 1 ? ts - 1 : sub);
+        colSea[sx] = (cx % SEA_CELLS) * ts + colSub[sx]; // 바다 텍스처 안 x
     }
+    // 바다 텍스처는 지도 좌표에 붙어 SEA_CELLS 칸마다 반복된다(게임과 같은 방식)
+    int seaSize = SEA_CELLS * ts;
+    const UINT32* sea = level >= 0 ? g_sea[level] : NULL;
 
     for (int sy = 0; sy < h; sy++)
     {
@@ -450,11 +658,12 @@ static void Render(int w, int h)
         {
             size_t tsz = (size_t)ts * ts;
             int rowOff = suby * ts;
+            const UINT32* seaRow = sea ? sea + (size_t)((cy % SEA_CELLS) * ts + suby) * seaSize : NULL;
             for (int sx = 0; sx < w; sx++)
             {
+                UINT32 s = seaRow ? seaRow[colSea[sx]] : g_seaAvg;
                 UINT16 v = cells[colCell[sx]];
-                if (v >= TILE_COUNT) { row[sx] = SEA_COLOR; continue; }
-                row[sx] = mip[v * tsz + rowOff + colSub[sx]];
+                row[sx] = v < TILE_COUNT ? Over(mip[v * tsz + rowOff + colSub[sx]], s) : s;
             }
         }
         else
@@ -462,12 +671,13 @@ static void Render(int w, int h)
             for (int sx = 0; sx < w; sx++)
             {
                 UINT16 v = cells[colCell[sx]];
-                row[sx] = v < TILE_COUNT ? g_avg[v] : SEA_COLOR;
+                row[sx] = v < TILE_COUNT ? Over(g_avg[v], g_seaAvg) : g_seaAvg;
             }
         }
     }
     free(colCell);
     free(colSub);
+    free(colSea);
 }
 
 // 항구 점과 이름을 렌더 버퍼(g_memDC) 위에 그린다
@@ -594,13 +804,14 @@ static void ShowMap(void)
         return;
     }
 
+    InitAutoSail(); // 처음 열 때 한 번(게임이 시작된 뒤라야 버전 확인이 된다)
+
     HWND game = Dh4MenuGameWindow();
+    // 지도 창은 게임 창의 '소유' 창으로 만들지 않는다. 소유 창은 항상 소유자 위에 떠서
+    // 게임 화면을 계속 덮기 때문이다. 게임 창을 누르면 게임이 앞으로 오고, R 을 누르면
+    // 지도가 다시 앞으로 온다.
     if (game != g_game)
-    {
         g_game = game;
-        // 소유자를 지금 게임 창으로 맞춘다(게임이 창을 다시 만들었을 수 있다)
-        SetWindowLongPtrW(g_wnd, GWLP_HWNDPARENT, (LONG_PTR)game);
-    }
 
     // 게임 창의 85% 크기로 가운데
     RECT gr;
@@ -627,7 +838,10 @@ static void ShowMap(void)
     }
     else
         ClampView(cr.right, cr.bottom);
-    CenterOnPlayer(cr.right, cr.bottom); // 열 때마다 내 위치를 가운데로(배율은 그대로)
+    g_followPaused = FALSE;
+    if (g_follow)
+        CenterOnPlayer(cr.right, cr.bottom); // 열 때마다 내 위치를 가운데로(배율은 그대로)
+    UpdateTitle();
 
     ShowWindow(g_wnd, SW_SHOW);
     SetForegroundWindow(g_wnd);
@@ -647,10 +861,16 @@ static void HideMap(void)
 
 static void ToggleMap(void)
 {
-    if (IsWindowVisible(g_wnd))
+    if (!IsWindowVisible(g_wnd))
+        ShowMap();
+    else if (GetForegroundWindow() == g_wnd)
         HideMap();
     else
-        ShowMap();
+    {
+        // 열려 있지만 게임 뒤에 가려져 있으면 닫지 말고 앞으로 가져온다
+        SetForegroundWindow(g_wnd);
+        Redraw(g_wnd);
+    }
 }
 
 static void ZoomAt(HWND hwnd, double factor, int sx, int sy)
@@ -663,6 +883,59 @@ static void ZoomAt(HWND hwnd, double factor, int sx, int sy)
     g_ox = wx - sx / g_scale;
     g_oy = wy - sy / g_scale;
     ClampView(cr.right, cr.bottom);
+    if (Following())
+        CenterOnPlayer(cr.right, cr.bottom); // 고정 중이면 내 위치 기준으로 확대/축소
+    Redraw(hwnd);
+}
+
+// 우클릭: 근처 항구(없으면 그 바다 지점)로 자동 항해 / 자동 항해 중지
+static void OnRightClick(HWND hwnd, int sx, int sy)
+{
+    double wx = g_ox + sx / g_scale, wy = g_oy + sy / g_scale;
+    int port = -1;
+    double bestPx = 18 * 18; // 화면에서 18px 안의 항구
+    for (int i = 0; i < PORT_COUNT; i++)
+        for (int wrap = -1; wrap <= 1; wrap++)
+        {
+            double px = (kPorts[i].x + 0.5 + wrap * MAP_W - g_ox) * g_scale;
+            double py = (kPorts[i].y + 0.5 - g_oy) * g_scale;
+            double d = (px - sx) * (px - sx) + (py - sy) * (py - sy);
+            if (d < bestPx) { bestPx = d; port = i; }
+        }
+
+    enum { ID_GO = 1, ID_STOP = 2 };
+    HMENU m = CreatePopupMenu();
+    wchar_t text[96];
+    BOOL usable = AutoSailUsable();
+    if (port >= 0)
+        _snwprintf(text, 96, L"%s (으)로 자동 항해", kPorts[port].name);
+    else
+        _snwprintf(text, 96, L"여기로 자동 항해");
+    text[95] = 0;
+    AppendMenuW(m, MF_STRING | (usable && wy >= 0 && wy < MAP_H ? 0 : MF_GRAYED), ID_GO, text);
+    if (AutoSailActive())
+        AppendMenuW(m, MF_STRING, ID_STOP, L"자동 항해 중지");
+    if (!usable)
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"(이 게임 버전에서는 자동 항해를 쓸 수 없습니다)");
+
+    POINT pt = { sx, sy };
+    ClientToScreen(hwnd, &pt);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
+    DestroyMenu(m);
+
+    if (cmd == ID_GO)
+    {
+        if (port >= 0)
+            AutoSailStart(kPorts[port].x, kPorts[port].y, kPorts[port].name);
+        else
+        {
+            double x = fmod(wx, (double)MAP_W);
+            if (x < 0) x += MAP_W;
+            AutoSailStart(x, wy, NULL);
+        }
+    }
+    else if (cmd == ID_STOP)
+        AutoSailStop(L"직접 중지");
     Redraw(hwnd);
 }
 
@@ -673,6 +946,32 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_APP_TOGGLE:
         ToggleMap();
         return 0;
+
+    case WM_APP_AUTOSAIL:
+        Redraw(hwnd);
+        return 0;
+
+    case WM_APP_STOPSAIL:
+        AutoSailStop(L"메뉴에서 중지");
+        return 0;
+
+    case WM_RBUTTONUP:
+        OnRightClick(hwnd, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+
+    case WM_APP_FOLLOW: // F 키 / ≡ 메뉴
+    {
+        g_follow = !g_follow;
+        g_followPaused = FALSE;
+        SaveFollow();
+        UpdateTitle();
+        Dh4Log(TAG, L"내 위치 가운데 고정: %s", g_follow ? L"켬" : L"끔");
+        RECT cr;
+        GetClientRect(hwnd, &cr);
+        if (g_follow && IsWindowVisible(hwnd) && CenterOnPlayer(cr.right, cr.bottom))
+            Redraw(hwnd);
+        return 0;
+    }
 
     case WM_CLOSE:
         HideMap(); // 닫기 버튼은 숨기기만 한다
@@ -685,9 +984,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             RECT cr;
             GetClientRect(hwnd, &cr);
+            g_followPaused = FALSE; // 고정이 켜져 있으면 다시 따라간다
             if (CenterOnPlayer(cr.right, cr.bottom))
                 Redraw(hwnd);
         }
+        else if (wp == 'F')
+            PostMessageW(hwnd, WM_APP_FOLLOW, 0, 0);
         return 0;
 
     case WM_SIZE:
@@ -721,6 +1023,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
             RECT cr;
             GetClientRect(hwnd, &cr);
+            if (x != g_dragLast.x || y != g_dragLast.y)
+                g_followPaused = TRUE; // 직접 옮기면 따라가기를 잠시 멈춘다(Space 로 다시)
             g_ox -= (x - g_dragLast.x) / g_scale;
             g_oy -= (y - g_dragLast.y) / g_scale;
             g_dragLast.x = x;
@@ -740,6 +1044,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         RECT cr;
         GetClientRect(hwnd, &cr);
+        g_followPaused = TRUE; // 전체 보기 중에는 따라가지 않는다
         FitAll(cr.right, cr.bottom);
         Redraw(hwnd);
         return 0;
@@ -768,7 +1073,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             Render(cr.right, cr.bottom);
             GdiFlush();
             DrawPorts(cr.right, cr.bottom);
+            DrawRoute(cr.right, cr.bottom);
             DrawPlayer(cr.right, cr.bottom);
+            DrawStatus(cr.right, cr.bottom);
             BitBlt(dc, 0, 0, cr.right, cr.bottom, g_memDC, 0, 0, SRCCOPY);
         }
         EndPaint(hwnd, &ps);
@@ -798,14 +1105,31 @@ static VOID CALLBACK HotkeyTimer(HWND hwnd, UINT msg, UINT_PTR id, DWORD t)
         PostMessageW(hwnd, WM_APP_TOGGLE, 0, 0);
     wasDown = down;
 
+    AutoSailTick(); // 자동 항해 조타(30ms 마다)
+
     // 지도가 열려 있는 동안 배가 움직이면 다시 그린다(0.3초마다 확인)
     static int tick;
     if (++tick >= 10)
     {
         tick = 0;
+        static BOOL statusShown;
+        wchar_t st[160];
+        double sdx, sdy;
+        BOOL showStatus = AutoSailStatus(st, 160, &sdx, &sdy);
+        if (IsWindowVisible(hwnd) && (showStatus || statusShown))
+            Redraw(hwnd); // 상태 줄 갱신·지우기
+        statusShown = showStatus;
         double px, py;
         if (IsWindowVisible(hwnd) && PlayerPos(&px, &py) && (px != g_lastPx || py != g_lastPy))
+        {
+            if (Following() && !g_dragging)
+            {
+                RECT cr;
+                GetClientRect(hwnd, &cr);
+                CenterOnPlayer(cr.right, cr.bottom);
+            }
             Redraw(hwnd);
+        }
     }
 }
 
@@ -814,6 +1138,20 @@ static void WINAPI OnMenuOpen(void* user)
     (void)user;
     if (g_wnd)
         PostMessageW(g_wnd, WM_APP_TOGGLE, 0, 0);
+}
+
+static void WINAPI OnMenuStopSail(void* user)
+{
+    (void)user;
+    if (g_wnd)
+        PostMessageW(g_wnd, WM_APP_STOPSAIL, 0, 0);
+}
+
+static void WINAPI OnMenuFollow(void* user)
+{
+    (void)user;
+    if (g_wnd)
+        PostMessageW(g_wnd, WM_APP_FOLLOW, 0, 0);
 }
 
 static DWORD WINAPI WorkerThread(LPVOID unused)
@@ -840,18 +1178,22 @@ static DWORD WINAPI WorkerThread(LPVOID unused)
     wc.hIcon = (HICON)GetClassLongPtrW(game, GCLP_HICON);
     RegisterClassExW(&wc);
 
-    g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, kTitle,
+    g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, kClass, L"세계지도",
                             WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
                             CW_USEDEFAULT, CW_USEDEFAULT, 1280, 720,
-                            game, NULL, wc.hInstance, NULL);
+                            NULL, NULL, wc.hInstance, NULL); // 소유자 없음(게임 위에 고정되지 않게)
     if (!g_wnd)
     {
         Dh4Log(TAG, L"지도 창을 만들지 못했다 (%lu)", GetLastError());
         return 0;
     }
 
+    LoadFollow();
+    UpdateTitle();
     SetTimer(g_wnd, 1, 30, HotkeyTimer);
     Dh4MenuAdd(L"세계지도 (R)", OnMenuOpen, NULL);
+    Dh4MenuAdd(L"세계지도: 내 위치 가운데 고정 켜기/끄기 (F)", OnMenuFollow, NULL);
+    Dh4MenuAdd(L"자동 항해 중지", OnMenuStopSail, NULL);
     Dh4Log(TAG, L"준비 완료 — 게임 중 R 키로 세계지도");
 
     MSG m;
