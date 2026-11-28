@@ -65,6 +65,84 @@ static BOOL GameNotInFront(void)
     return result;
 }
 
+// ── 눌린 채 멈춘 키 걸러내기 ──────────────────────────────────────────────────
+//
+// 세벌식 같은 입력기는 키를 가로채 자모로 바꾸면서 실제 키의 '뗌' 이벤트를 삼킬 때가 있다.
+// 그러면 Windows 는 그 키(예: 8, 쉼표)가 계속 눌려 있다고 믿고 GetAsyncKeyState 가 '눌림'을
+// 돌려준다. 게임은 누가 키를 누르고 있는 줄 알고 타이틀을 넘기고 메뉴를 혼자 내린다.
+// 게임이 켜질 때 저수준 키보드 후크를 건다. 나중에 건 후크가 먼저 불리므로 입력기보다 먼저
+// 진짜 누름/뗌을 본다. Windows 는 눌림이라는데 우리가 본 마지막 이벤트가 '뗌'(또는 본 적 없음)
+// 이면 멈춘 키로 보고 0 을 돌려준다. G HUB 처럼 키를 '누르는' 도구는 누름 이벤트가 오므로 괜찮다.
+
+static volatile BYTE g_phys[256];   // 저수준 후크가 본 실제 상태
+static volatile LONG g_llOk;        // 후크가 걸렸다
+static BYTE g_stuckLogged[256];
+
+static void SetPhys(DWORD vk, BYTE down)
+{
+    if (vk >= 256) return;
+    g_phys[vk] = down;
+    // 게임은 좌우 구분 없는 코드(Shift/Ctrl/Alt)로 묻는다
+    switch (vk)
+    {
+    case VK_LSHIFT: case VK_RSHIFT:
+        g_phys[VK_SHIFT] = g_phys[VK_LSHIFT] | g_phys[VK_RSHIFT]; break;
+    case VK_LCONTROL: case VK_RCONTROL:
+        g_phys[VK_CONTROL] = g_phys[VK_LCONTROL] | g_phys[VK_RCONTROL]; break;
+    case VK_LMENU: case VK_RMENU:
+        g_phys[VK_MENU] = g_phys[VK_LMENU] | g_phys[VK_RMENU]; break;
+    }
+}
+
+static LRESULT CALLBACK LowLevelKeyboard(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION)
+    {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        if (wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN)
+            SetPhys(k->vkCode, 1);
+        else if (wp == WM_KEYUP || wp == WM_SYSKEYUP)
+            SetPhys(k->vkCode, 0);
+    }
+    return CallNextHookEx(NULL, code, wp, lp);
+}
+
+static DWORD WINAPI LowLevelThread(LPVOID unused)
+{
+    (void)unused;
+    HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboard, GetModuleHandleW(NULL), 0);
+    if (!h)
+    {
+        Dh4Log(TAG, L"저수준 키보드 후크 실패(%lu) — 멈춘 키 걸러내기는 끈다", GetLastError());
+        return 0;
+    }
+    InterlockedExchange(&g_llOk, 1);
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0)
+    {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    UnhookWindowsHookEx(h);
+    return 0;
+}
+
+/// 원래 GetAsyncKeyState. 다만 '눌린 채 멈춘' 키보드 키는 안 눌린 것으로 돌려준다.
+static SHORT RealKey(int vk)
+{
+    SHORT st = g_orig(vk);
+    if ((st & 0x8000) && g_llOk && vk >= VK_BACK && !g_phys[vk])
+    {
+        if (!g_stuckLogged[vk])
+        {
+            g_stuckLogged[vk] = 1;
+            Dh4Log(TAG, L"눌린 채 멈춘 키 0x%02X 를 무시한다(입력기가 뗌을 삼켰을 때 생긴다)", (unsigned)vk);
+        }
+        return 0;
+    }
+    return st;
+}
+
 static SHORT WINAPI HookedGetAsyncKeyState(int vKey)
 {
     if (vKey < 0 || vKey > 255)
@@ -90,13 +168,13 @@ static SHORT WINAPI HookedGetAsyncKeyState(int vKey)
     ReleaseSRWLockShared(&g_mapLock);
 
     if (!alt)
-        return g_orig(vKey);
+        return RealKey(vKey);
 
-    SHORT sub = g_orig(alt);
+    SHORT sub = RealKey(alt);
     if (replace)
         return sub;
 
-    SHORT self = g_orig(vKey);
+    SHORT self = RealKey(vKey);
     SHORT both = (SHORT)(self | sub);
 
     if ((both & 0x8000) && !(self & 0x8000) && g_hitLogged < 8)
@@ -396,6 +474,10 @@ static DWORD WINAPI WorkerThread(LPVOID unused)
     (void)unused;
 
     LoadConfig();
+
+    HANDLE ll = CreateThread(NULL, 0, LowLevelThread, NULL, 0, NULL);
+    if (ll)
+        CloseHandle(ll);
 
     MH_STATUS st = MH_Initialize();
     if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED)
