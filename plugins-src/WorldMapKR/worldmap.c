@@ -1177,6 +1177,26 @@ static void OnRightClick(HWND hwnd, int sx, int sy)
     HMENU m = CreatePopupMenu();
     wchar_t text[96];
     BOOL usable = AutoSailUsable();
+
+    // 맨 위 줄: 위도·경도(게임과 같은 계산 — 0x143250, 월드 좌표 = 칸 * 16)
+    //   경도 = (x - 20000) * 18 / 2000   (+ 동경, - 서경)
+    //   위도 = (y - 10000) * 9 / 1000    (- 북위, + 남위), 둘 다 정수로 버림
+    if (wy >= 0 && wy < MAP_H)
+    {
+        double cx = port >= 0 ? kPorts[port].x + 0.5 : fmod(wx, (double)MAP_W);
+        double cy = port >= 0 ? kPorts[port].y + 0.5 : wy;
+        if (cx < 0) cx += MAP_W;
+        int ux = (int)(cx * 16), uy = (int)(cy * 16);
+        int lon = (ux >= 20000 ? ux - 20000 : 20000 - ux) * 18 / 2000;
+        int lat = (uy >= 10000 ? uy - 10000 : 10000 - uy) * 9 / 1000;
+        wchar_t coord[96];
+        _snwprintf(coord, 96, L"%s%s%s위 %d도 · %s경 %d도",
+                   port >= 0 ? kPorts[port].name : L"", port >= 0 ? L"  " : L"",
+                   uy < 10000 ? L"북" : L"남", lat, ux >= 20000 ? L"동" : L"서", lon);
+        coord[95] = 0;
+        AppendMenuW(m, MF_STRING | MF_DISABLED, 0, coord);
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
     if (port >= 0)
         _snwprintf(text, 96, L"%s (으)로 자동 항해", kPorts[port].name);
     else
