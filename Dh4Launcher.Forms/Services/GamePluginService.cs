@@ -9,6 +9,8 @@ public class GamePluginService : IGamePluginService
     private const string OwnKey = @"SOFTWARE\Dh4Launcher";
     private const string EnabledValue = "GamePluginsEnabled";
     private const string SaveKeyValue = "SaveKeyVk";
+    private const string SkipLogoValue = "SkipIntroLogo";
+    private const string SkipOpeningValue = "SkipIntroOpening";
 
     private const string LoaderDll = "dinput8.dll";
     private const string UtilDir = "DK4HDUtil";
@@ -16,7 +18,7 @@ public class GamePluginService : IGamePluginService
 
     /// <summary>런처와 함께 배포하는 플러그인. SampleUtilKR(예제)은 넣지 않는다.</summary>
     private static readonly string[] Plugins =
-        ["MenuUtilKR.plugin", "KeyMapKR.plugin", "WorldMapKR.plugin", "SaveKeyKR.plugin"];
+        ["MenuUtilKR.plugin", "KeyMapKR.plugin", "WorldMapKR.plugin", "SaveKeyKR.plugin", "SkipIntroKR.plugin"];
 
     // 우리 로더에는 플러그인 폴더 경로 서식 문자열이 UTF-16 으로 들어 있다(Dh4Loader).
     private static readonly byte[] LoaderMarker = Encoding.Unicode.GetBytes(@"\DK4HDUtil");
@@ -47,6 +49,7 @@ public class GamePluginService : IGamePluginService
         foreach (var p in Plugins)
             CopyIfChanged(Path.Combine(BundleDir, p), Path.Combine(util, p));
         WriteSaveKey(gameDir);
+        WriteSkipIntro(gameDir);
 
         // 로더는 마지막에 둔다. 중간에 실패해도 반쯤 깔린 플러그인을 게임이 읽지 않게.
         CopyIfChanged(Path.Combine(BundleDir, LoaderDll), Path.Combine(gameDir, LoaderDll));
@@ -66,8 +69,48 @@ public class GamePluginService : IGamePluginService
         var text = "; DK4HD 저장 키 (SaveKeyKR) — 런처 키설정 탭에서 바꾼다\r\n"
                    + "[SaveKey]\r\n"
                    + $"Key=0x{SaveKeyVk:X2}\r\n";
-        var path = Path.Combine(util, "savekey.ini");
-        // GetPrivateProfileString 은 BOM 있는 UTF-16 을 읽는다(한글 주석이 깨지지 않게).
+        WriteIniIfChanged(Path.Combine(util, "savekey.ini"), text);
+    }
+
+    public void WriteSkipIntro(string gameDir)
+    {
+        var util = Path.Combine(gameDir, UtilDir);
+        if (!Directory.Exists(util))
+            return;
+        var text = "; 시작할 때 로고·오프닝 건너뛰기 (SkipIntroKR) — 런처 설정 탭에서 바꾼다\r\n"
+                   + "[SkipIntro]\r\n"
+                   + $"Logo={(SkipLogo ? 1 : 0)}\r\n"
+                   + $"Opening={(SkipOpening ? 1 : 0)}\r\n";
+        WriteIniIfChanged(Path.Combine(util, "skipintro.ini"), text);
+    }
+
+    public bool SkipLogo
+    {
+        get => ReadFlag(SkipLogoValue);
+        set => WriteFlag(SkipLogoValue, value);
+    }
+
+    public bool SkipOpening
+    {
+        get => ReadFlag(SkipOpeningValue);
+        set => WriteFlag(SkipOpeningValue, value);
+    }
+
+    private static bool ReadFlag(string name)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(OwnKey);
+        return key?.GetValue(name) is int v && v != 0;
+    }
+
+    private static void WriteFlag(string name, bool value)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(OwnKey, writable: true);
+        key.SetValue(name, value ? 1 : 0, RegistryValueKind.DWord);
+    }
+
+    /// <summary>GetPrivateProfileString 은 BOM 있는 UTF-16 을 읽는다(한글 주석이 깨지지 않게).</summary>
+    private static void WriteIniIfChanged(string path, string text)
+    {
         var bytes = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(text)).ToArray();
         if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
             File.WriteAllBytes(path, bytes);

@@ -16,6 +16,7 @@ public enum GamePluginState
 ///   게임폴더\dinput8.dll                  로더. 이 파일만 지우면 플러그인 전체가 꺼진다
 ///   게임폴더\DK4HDUtil\*.plugin           ≡ 메뉴 · 키 매핑 · R 세계지도 · 저장 키
 ///   게임폴더\DK4HDUtil\savekey.ini        저장 키 설정(SaveKeyKR 이 읽는다)
+///   게임폴더\DK4HDUtil\skipintro.ini      로고·오프닝 건너뛰기 설정(SkipIntroKR 이 읽는다)
 /// </summary>
 public interface IGamePluginService
 {
@@ -32,6 +33,15 @@ public interface IGamePluginService
 
     /// <summary>savekey.ini 만 다시 쓴다(DK4HDUtil 이 있을 때).</summary>
     void WriteSaveKey(string gameDir);
+
+    /// <summary>skipintro.ini 만 다시 쓴다(DK4HDUtil 이 있을 때).</summary>
+    void WriteSkipIntro(string gameDir);
+
+    /// <summary>게임을 켤 때 회사 로고를 건너뛸지(레지스트리, 기본 false).</summary>
+    bool SkipLogo { get; set; }
+
+    /// <summary>게임을 켤 때 오프닝 애니메이션을 건너뛸지(레지스트리, 기본 false).</summary>
+    bool SkipOpening { get; set; }
 
     /// <summary>게임 실행 때 플러그인을 쓸지(레지스트리, 기본 true).</summary>
     bool Enabled { get; set; }

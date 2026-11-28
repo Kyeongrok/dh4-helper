@@ -423,10 +423,20 @@ public partial class MainWindowViewModel : ObservableObject
     [ObservableProperty]
     private string _pluginStatus = string.Empty;
 
+    /// <summary>게임을 켤 때 회사 로고를 건너뛴다(SkipIntroKR).</summary>
+    [ObservableProperty]
+    private bool _skipLogo;
+
+    /// <summary>게임을 켤 때 오프닝 애니메이션을 건너뛴다(SkipIntroKR).</summary>
+    [ObservableProperty]
+    private bool _skipOpening;
+
     private void LoadPlugins()
     {
         _loadingPlugins = true;
         PluginsEnabled = _plugins.Enabled;
+        SkipLogo = _plugins.SkipLogo;
+        SkipOpening = _plugins.SkipOpening;
         var vk = _plugins.SaveKeyVk;
         SaveKey = SaveKeys.FirstOrDefault(k => k.Vk == vk);
         if (SaveKey is null)
@@ -460,6 +470,38 @@ public partial class MainWindowViewModel : ObservableObject
         catch (Exception ex)
         {
             PluginStatus = $"savekey.ini 쓰기 실패: {ex.Message}";
+            return;
+        }
+        RefreshPluginStatus();
+    }
+
+    partial void OnSkipLogoChanged(bool value)
+    {
+        if (_loadingPlugins)
+            return;
+        _plugins.SkipLogo = value;
+        WriteSkipIntroIni();
+    }
+
+    partial void OnSkipOpeningChanged(bool value)
+    {
+        if (_loadingPlugins)
+            return;
+        _plugins.SkipOpening = value;
+        WriteSkipIntroIni();
+    }
+
+    private void WriteSkipIntroIni()
+    {
+        var dir = _launcher.GameDirectory;
+        try
+        {
+            if (!string.IsNullOrEmpty(dir) && _plugins.GetState(dir!) == GamePluginState.Installed)
+                _plugins.WriteSkipIntro(dir!);
+        }
+        catch (Exception ex)
+        {
+            PluginStatus = $"skipintro.ini 쓰기 실패: {ex.Message}";
             return;
         }
         RefreshPluginStatus();

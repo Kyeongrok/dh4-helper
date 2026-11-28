@@ -51,5 +51,7 @@
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <None Include="$(PluginBuildDir)SaveKeyKR\Release\SaveKeyKR.plugin" Condition="Exists('$(PluginBuildDir)SaveKeyKR\Release\SaveKeyKR.plugin')" Link="plugins\SaveKeyKR.plugin"
               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)SkipIntroKR\Release\SkipIntroKR.plugin" Condition="Exists('$(PluginBuildDir)SkipIntroKR\Release\SkipIntroKR.plugin')" Link="plugins\SkipIntroKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
 </Project>
