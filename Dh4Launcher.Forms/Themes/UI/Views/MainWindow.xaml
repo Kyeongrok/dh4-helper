@@ -190,6 +190,20 @@
                                     </support:GameTabButton>
                                 </StackPanel>
 
+                                <!--  오른쪽 위: 1.0.2 커스텀 패치 개발자 안내  -->
+                                <support:GameFrameButton
+                                    Grid.Row="0"
+                                    Width="96"
+                                    Height="30"
+                                    MinWidth="0"
+                                    Margin="0,8,12,4"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    Command="{Binding TogglePatchCreditCommand}"
+                                    Content="패치 개발자"
+                                    FontSize="12"
+                                    Visibility="{Binding ShowFanPatch, Converter={StaticResource BoolVis}}" />
+
                                 <!--  ===== 탭 0: 설정 =====  -->
                                 <ScrollViewer
                                     Grid.Row="1"
@@ -286,9 +300,9 @@
                                             FontSize="13" />
                                     </StackPanel>
 
-                                    <!--  버전 선택(오리지널 / 1.0.2 패치): ShowFanPatch 가 false 면 숨김  -->
+                                    <!--  버전 선택(오리지널 / 1.0.2 커스텀 패치): ShowFanPatch 가 false 면 숨김  -->
                                     <StackPanel Visibility="{Binding ShowFanPatch, Converter={StaticResource BoolVis}}">
-                                        <!--  버전 선택: 오리지널 / 1.0.2 패치(런처가 직접 설치)  -->
+                                        <!--  버전 선택: 오리지널 / 1.0.2 커스텀 패치(런처가 직접 설치)  -->
                                         <support:GameLabel Margin="0,16,0,6" Content="버전" />
                                         <ComboBox
                                             Width="220"
@@ -1153,6 +1167,44 @@
                                             Command="{Binding LaunchCommand}"
                                             Content="게임 실행" />
                                     </Grid>
+                                </Border>
+
+                                <!--  '패치 개발자' 안내 상자: 버튼 바로 아래, 다른 내용 위에 뜬다. 누르면 닫힌다.  -->
+                                <Border
+                                    Grid.Row="1"
+                                    Width="230"
+                                    Margin="0,0,12,0"
+                                    Padding="14,12"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Background="#3E2C1A"
+                                    BorderBrush="#CDA864"
+                                    BorderThickness="1"
+                                    Cursor="Hand"
+                                    CornerRadius="4"
+                                    Visibility="{Binding IsPatchCreditOpen, Converter={StaticResource BoolVis}}">
+                                    <Border.InputBindings>
+                                        <MouseBinding Command="{Binding TogglePatchCreditCommand}" MouseAction="LeftClick" />
+                                    </Border.InputBindings>
+                                    <StackPanel>
+                                        <TextBlock
+                                            FontSize="13"
+                                            FontWeight="Bold"
+                                            Foreground="#F0DEAA"
+                                            Text="1.0.2 커스텀 패치" />
+                                        <TextBlock
+                                            Margin="0,6,0,0"
+                                            FontSize="12"
+                                            Foreground="#CCCCCC"
+                                            Text="대항해시대 네이버 카페 '힘들고'님이 만든 패치입니다."
+                                            TextWrapping="Wrap" />
+                                        <TextBlock
+                                            Margin="0,8,0,0"
+                                            FontSize="11"
+                                            Foreground="#8A8A8A"
+                                            Text="런처는 설치·켜기·끄기만 대신합니다."
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
                                 </Border>
                             </Grid>
                         </Grid>

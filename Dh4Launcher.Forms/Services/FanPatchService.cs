@@ -34,9 +34,16 @@ public class FanPatchService : IFanPatchService
 
     public string? FindPatchSource(string? gameDir)
     {
+        // 1) 사용자가 지정(또는 예전에 찾아 기억)한 폴더
         if (!string.IsNullOrEmpty(SourceDir) && IsPatchSource(SourceDir!))
             return SourceDir;
 
+        // 2) 런처에 동봉된 패치(설치 폴더\fanpatch). 기억하지 않는다 — 런처 업데이트 때 경로가 바뀔 수 있다.
+        var bundled = Path.Combine(AppContext.BaseDirectory, "fanpatch");
+        if (IsPatchSource(bundled))
+            return bundled;
+
+        // 3) 바탕화면·게임 폴더 주변에서 찾기
         var roots = new List<string> { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) };
         if (!string.IsNullOrEmpty(gameDir))
         {

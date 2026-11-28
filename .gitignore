@@ -50,3 +50,6 @@ plugins-src/build/
 # OS generated files
 .DS_Store
 Thumbs.db
+
+# 1.0.2 커스텀 패치(힘들고 님) — 런처에 동봉. 전역 *.dll 무시 규칙의 예외
+!fanpatch/files/base/*.dll

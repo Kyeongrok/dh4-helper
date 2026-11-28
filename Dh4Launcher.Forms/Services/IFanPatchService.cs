@@ -20,7 +20,7 @@ public record FanPatchOptions(
     bool Speed = true);
 
 /// <summary>
-/// 비공식 "대항해시대4 HD 1.0.2 패치"를 런처가 직접 깔고 켜고 끈다(패치 Setup.exe 를 쓰지 않음).
+/// 비공식 "대항해시대4 HD 1.0.2 커스텀 패치"를 런처가 직접 깔고 켜고 끈다(패치 Setup.exe 를 쓰지 않음).
 /// 패치는 d3d11.dll 프록시가 dh4mod.dll 을 불러오는 방식이라
 /// d3d11.dll 이름만 바꾸면 언제든 원본으로 실행할 수 있다.
 /// </summary>

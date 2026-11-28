@@ -28,6 +28,15 @@
       없으면 조용히 빠지고 런처 키설정 탭에 '플러그인 파일이 없습니다'로 표시된다.
       CI(release.yml)는 publish 전에 이 빌드를 한다. SampleUtilKR(예제)은 넣지 않는다.
     -->
+    <!--
+      1.0.2 커스텀 패치(대항해시대 네이버 카페 '힘들고' 님 제작)를 런처 옆 fanpatch\ 폴더에 같이 배포한다.
+      런처가 패치 Setup.exe 없이 이 폴더에서 게임 폴더로 직접 설치한다(FanPatchService).
+    -->
+    <ItemGroup>
+        <None Include="..\fanpatch\**\*" Link="fanpatch\%(RecursiveDir)%(Filename)%(Extension)"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
     <PropertyGroup>
         <PluginBuildDir>$(MSBuildThisFileDirectory)..\plugins-src\build\</PluginBuildDir>
     </PropertyGroup>

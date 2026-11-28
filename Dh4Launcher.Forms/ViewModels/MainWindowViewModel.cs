@@ -518,9 +518,16 @@ public partial class MainWindowViewModel : ObservableObject
 
     public bool ShowFanPatch => FanPatchFeature;
 
-    public ObservableCollection<string> Versions { get; } = ["오리지널", "1.0.2 패치"];
+    /// <summary>오른쪽 위 '패치 개발자' 안내 상자가 열려 있는지.</summary>
+    [ObservableProperty]
+    private bool _isPatchCreditOpen;
 
-    /// <summary>0 = 오리지널, 1 = 1.0.2 패치.</summary>
+    [RelayCommand]
+    private void TogglePatchCredit() => IsPatchCreditOpen = !IsPatchCreditOpen;
+
+    public ObservableCollection<string> Versions { get; } = ["오리지널", "1.0.2 커스텀 패치"];
+
+    /// <summary>0 = 오리지널, 1 = 1.0.2 커스텀 패치.</summary>
     [ObservableProperty]
     private int _selectedVersion;
 
@@ -593,8 +600,8 @@ public partial class MainWindowViewModel : ObservableObject
             _ when !IsKoreanSelected => "패치는 한국어 전용 · 이 언어는 오리지널로 실행",
             _ when source is null && state == FanPatchState.NotInstalled => "패치 폴더를 지정해야 설치할 수 있습니다",
             _ => state == FanPatchState.NotInstalled
-                ? "다음 실행: 1.0.2 패치 (실행할 때 자동 설치)"
-                : "다음 실행: 1.0.2 패치",
+                ? "다음 실행: 1.0.2 커스텀 패치 (실행할 때 자동 설치)"
+                : "다음 실행: 1.0.2 커스텀 패치",
         };
     }
 
@@ -602,7 +609,7 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void ChangePatchSource()
     {
-        var dialog = new OpenFolderDialog { Title = "대항해시대4 HD 1.0.2 패치 폴더 선택 (Setup.exe 가 있는 폴더)" };
+        var dialog = new OpenFolderDialog { Title = "대항해시대4 HD 1.0.2 커스텀 패치 폴더 선택 (Setup.exe 가 있는 폴더)" };
         if (dialog.ShowDialog() != true)
             return;
 
@@ -644,7 +651,7 @@ public partial class MainWindowViewModel : ObservableObject
             return true;
         }
 
-        StatusMessage = "1.0.2 패치 적용 중…";
+        StatusMessage = "1.0.2 커스텀 패치 적용 중…";
         var options = CurrentPatchOptions;
         await Task.Run(() => _patch.Install(dir, source, options));
         return true;
