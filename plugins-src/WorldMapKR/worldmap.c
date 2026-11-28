@@ -51,7 +51,7 @@
 static const wchar_t* kClass = L"Dh4WorldMapKR";
 #define WM_APP_FOLLOW (WM_APP + 2)
 #define WM_APP_STOPSAIL (WM_APP + 4)   // WM_APP + 3 = WM_APP_AUTOSAIL (autosail.h)
-static const wchar_t* kTitleFmt = L"세계지도  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · F: 내 위치 가운데 고정 [%s] · R/Esc: 닫기";
+static const wchar_t* kTitleFmt = L"세계지도 [배율 %d%%]  —  휠: 확대/축소 · 드래그: 이동 · 더블클릭: 전체 · Space: 내 위치 · F: 내 위치 가운데 고정 [%s] · R/Esc: 닫기";
 
 // 내 위치 가운데 고정(기본 켜짐). 켜져 있으면 지도를 열 때와 배가 움직일 때 내 위치를
 // 화면 가운데에 둔다. 드래그·더블클릭으로 직접 옮기면 잠시 멈추고, Space·F 나 지도를
@@ -577,10 +577,16 @@ static void SaveFollow(void)
 
 static void UpdateTitle(void)
 {
+    // 배율 100% = 타일 원본 크기(칸당 32px)
+    static wchar_t last[256];
     wchar_t t[256];
-    _snwprintf(t, 256, kTitleFmt, g_follow ? L"켬" : L"끔");
+    _snwprintf(t, 256, kTitleFmt, (int)(g_scale * 100.0 / TILE + 0.5), g_follow ? L"켬" : L"끔");
     t[255] = 0;
-    if (g_wnd) SetWindowTextW(g_wnd, t);
+    if (g_wnd && wcscmp(t, last) != 0)
+    {
+        SetWindowTextW(g_wnd, t);
+        wcscpy(last, t);
+    }
 }
 
 /// 지금 내 위치를 따라가야 하는가
@@ -740,6 +746,205 @@ static void DrawPorts(int w, int h)
 }
 
 // 내 위치: 노란 원 + 흰 테두리 + '내 위치' 글자
+// ── 기함 배 그림 ─────────────────────────────────────────────────────────────
+//
+// 함대 표(RVA_FLEETS) 0번 = 플레이어 함대. +0x10 부터 0x10 간격으로 배 칸 5개, 각 칸 첫 바이트가
+// 배 번호(0~206, 그 이상은 빈 칸). 첫 칸이 기함.
+// 배 표 RVA 0x42cb8b0, 배 하나 128바이트, +0x49 = 배 종류(0~33, 빈 배는 40).
+// ship.dk4(GT1G) 의 텍스처 0~33 이 배 종류 순서와 같은 바다 스프라이트(128 x 1536, BC3).
+// 한 장에 128x128 프레임이 세로로 12개: 0 = 뱃머리 북쪽, 4 = 서쪽, 8 = 남쪽(22.5도 간격),
+// 9~11 = 침몰. 동쪽 반은 좌우를 뒤집어 쓴다.
+#define RVA_SHIPS      0x42cb8b0
+#define SHIP_STRIDE    0x80
+#define SHIP_COUNT     207
+#define SHIP_TYPE_OFF  0x49
+#define SHIP_TYPES     34
+#define SPR            128      // 프레임 한 변
+#define SPR_FRAMES     9        // 방향 프레임 수(0~8)
+
+static UINT32* g_shipSpr;        // SPR x (SPR*SPR_FRAMES), premultiplied ARGB
+static int g_shipSprType = -1;   // g_shipSpr 에 들어 있는 배 종류
+static BOOL g_shipSprFailed[SHIP_TYPES];
+
+/// 지금 기함의 배 종류(0~33). 못 읽으면 -1.
+static int FlagshipType(void)
+{
+    if (!PosSupported())
+        return -1;
+    BYTE* base = (BYTE*)GetModuleHandleW(NULL);
+    int id = base[RVA_FLEETS + 0x10];
+    if (id >= SHIP_COUNT)
+        return -1;
+    BYTE* rec = base + RVA_SHIPS + (size_t)id * SHIP_STRIDE;
+    // 배 표가 맞는지: 모든 배 레코드는 같은 vtable 로 시작한다
+    if (*(UINT64*)rec == 0 || *(UINT64*)rec != *(UINT64*)(base + RVA_SHIPS))
+        return -1;
+    int type = rec[SHIP_TYPE_OFF];
+    return type < SHIP_TYPES ? type : -1;
+}
+
+/// ship.dk4 에서 배 종류 type 의 방향 프레임 9장을 읽는다.
+static BOOL LoadShipSprite(int type)
+{
+    if (type == g_shipSprType && g_shipSpr)
+        return TRUE;
+    if (type < 0 || type >= SHIP_TYPES || g_shipSprFailed[type])
+        return FALSE;
+
+    wchar_t dir[MAX_PATH], path[MAX_PATH];
+    GameDir(dir, MAX_PATH);
+    _snwprintf(path, MAX_PATH, L"%s\\ship.dk4", dir);
+    path[MAX_PATH - 1] = 0;
+    DWORD n = 0;
+    BYTE* f = ReadAll(path, &n);
+    BOOL ok = FALSE;
+    if (f && n > 0x20 && memcmp(f, "GT1G", 4) == 0)
+    {
+        UINT32 tableOff = *(UINT32*)(f + 0x0C), count = *(UINT32*)(f + 0x10);
+        if ((UINT32)type < count && tableOff + 4 * (type + 1) <= n)
+        {
+            UINT32 t = tableOff + *(UINT32*)(f + tableOff + 4 * type);
+            // 헤더 8바이트 + 확장 헤더(크기, ..., +0x0C 너비, +0x10 높이)
+            if (t + 0x20 < n && f[t + 1] == 0x5B && f[t + 2] == 0)
+            {
+                UINT32 ext = *(UINT32*)(f + t + 8);
+                UINT32 w = *(UINT32*)(f + t + 8 + 0x0C), h = *(UINT32*)(f + t + 8 + 0x10);
+                UINT32 data = t + 8 + ext;
+                UINT64 need = (UINT64)w * SPR * SPR_FRAMES; // BC3 = 1바이트/픽셀
+                if (w == SPR && h >= SPR * SPR_FRAMES && data + need <= n)
+                {
+                    UINT32* px = (UINT32*)malloc(sizeof(UINT32) * SPR * SPR * SPR_FRAMES);
+                    if (px)
+                    {
+                        DecodeBc3(f + data, SPR, SPR * SPR_FRAMES, px);
+                        for (int i = 0; i < SPR * SPR * SPR_FRAMES; i++) // premultiply
+                        {
+                            UINT32 c = px[i], a = c >> 24;
+                            px[i] = (a << 24) | ((((c >> 16) & 255) * a / 255) << 16)
+                                  | ((((c >> 8) & 255) * a / 255) << 8) | ((c & 255) * a / 255);
+                        }
+                        free(g_shipSpr);
+                        g_shipSpr = px;
+                        g_shipSprType = type;
+                        ok = TRUE;
+                    }
+                }
+            }
+        }
+    }
+    free(f);
+    if (!ok)
+    {
+        g_shipSprFailed[type] = TRUE;
+        Dh4Log(TAG, L"ship.dk4 에서 배 종류 %d 그림을 못 읽었다 — 그린 배 모양으로 대신한다", type);
+    }
+    return ok;
+}
+
+/// 방향(라디안) → 프레임 번호와 좌우 뒤집기.
+static int ShipFrame(double heading, BOOL* mirror)
+{
+    double deg = heading * 180.0 / 3.14159265358979;   // 0 = 동, 90 = 남, ±180 = 서, -90 = 북
+    int frame;
+    if (deg >= 90 || deg <= -90)
+    {
+        double psi = deg < 0 ? deg + 360 : deg;          // 90(남) ~ 270(북)
+        frame = (int)floor((270 - psi) / 22.5 + 0.5);
+        *mirror = FALSE;
+    }
+    else
+    {
+        frame = (int)floor((90 + deg) / 22.5 + 0.5);     // 동쪽 반: 서쪽 그림을 뒤집는다
+        *mirror = TRUE;
+    }
+    return frame < 0 ? 0 : frame > 8 ? 8 : frame;
+}
+
+/// 배 그림을 (cx, cy) 에 size px 로 얹는다(쌍선형 보간, 알파 합성).
+static void BlitShip(int frame, BOOL mirror, int cx, int cy, int size, int w, int h)
+{
+    const UINT32* src = g_shipSpr + (size_t)frame * SPR * SPR;
+    // 배 몸통이 프레임 가운데보다 조금 아래에 있어 기준점을 (64, 76) 으로 둔다
+    int x0 = cx - size / 2, y0 = cy - size * 76 / SPR;
+    double k = (double)SPR / size;
+    for (int y = 0; y < size; y++)
+    {
+        int dy = y0 + y;
+        if (dy < 0 || dy >= h) continue;
+        double sy = (y + 0.5) * k - 0.5;
+        int iy = (int)floor(sy);
+        double fy = sy - iy;
+        for (int x = 0; x < size; x++)
+        {
+            int dx = x0 + x;
+            if (dx < 0 || dx >= w) continue;
+            double sx = (x + 0.5) * k - 0.5;
+            if (mirror) sx = SPR - 1 - sx;
+            int ix = (int)floor(sx);
+            double fx = sx - ix;
+            double wts[4] = { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy };
+            double ch[4] = { 0, 0, 0, 0 };
+            for (int q = 0; q < 4; q++)
+            {
+                int qx = ix + (q & 1), qy = iy + (q >> 1);
+                if (qx < 0 || qx >= SPR || qy < 0 || qy >= SPR) continue;
+                UINT32 c = src[qy * SPR + qx];
+                ch[0] += (c >> 24) * wts[q];
+                ch[1] += ((c >> 16) & 255) * wts[q];
+                ch[2] += ((c >> 8) & 255) * wts[q];
+                ch[3] += (c & 255) * wts[q];
+            }
+            UINT32 a = (UINT32)(ch[0] + 0.5);
+            if (a == 0) continue;
+            UINT32 t = (a << 24) | ((UINT32)(ch[1] + 0.5) << 16) | ((UINT32)(ch[2] + 0.5) << 8)
+                     | (UINT32)(ch[3] + 0.5);
+            UINT32* d = &g_px[(size_t)dy * w + dx];
+            *d = Over(t, *d | 0xFF000000u) & 0x00FFFFFFu;
+        }
+    }
+}
+
+// 배가 나아가는 방향(라디안, 0 = 동쪽). 위치가 0.6칸 이상 바뀔 때마다 갱신한다.
+static double g_heading;
+static double g_headRefX = -1, g_headRefY = -1;
+
+static void UpdateHeading(double px, double py)
+{
+    if (g_headRefX < 0)
+    {
+        g_headRefX = px;
+        g_headRefY = py;
+        return;
+    }
+    double dx = px - g_headRefX, dy = py - g_headRefY;
+    if (dx > MAP_W / 2) dx -= MAP_W;        // 지도 좌우가 이어져 있다
+    else if (dx < -MAP_W / 2) dx += MAP_W;
+    double d2 = dx * dx + dy * dy;
+    if (d2 > 50 * 50)                        // 항구 출항 등으로 순간이동했으면 방향은 그대로
+    {
+        g_headRefX = px;
+        g_headRefY = py;
+    }
+    else if (d2 >= 0.6 * 0.6)
+    {
+        g_heading = atan2(dy, dx);
+        g_headRefX = px;
+        g_headRefY = py;
+    }
+}
+
+/// 위에서 본 배 모양(뱃머리가 +x). 점들을 heading 만큼 돌려 (x, y) 에 놓는다.
+static void ShipPoly(const double (*pts)[2], int n, double len, int x, int y, POINT* out)
+{
+    double c = cos(g_heading), s = sin(g_heading);
+    for (int i = 0; i < n; i++)
+    {
+        double lx = pts[i][0] * len, ly = pts[i][1] * len;
+        out[i].x = x + (LONG)floor(lx * c - ly * s + 0.5);
+        out[i].y = y + (LONG)floor(lx * s + ly * c + 0.5);
+    }
+}
+
 static void DrawPlayer(int w, int h)
 {
     double px, py;
@@ -747,56 +952,102 @@ static void DrawPlayer(int w, int h)
         return;
     g_lastPx = px;
     g_lastPy = py;
+    UpdateHeading(px, py);
 
-    int r = g_scale >= 4 ? 8 : (g_scale >= 1.5 ? 6 : 5);
+    double len = g_scale >= 16 ? 24 : g_scale >= 4 ? 18 : (g_scale >= 1.5 ? 14 : 12); // 배 반 길이(px)
     double sy = (py - g_oy) * g_scale;
-    if (sy < -20 || sy > h + 20)
+    if (sy < -30 || sy > h + 30)
         return;
 
+    // 선체(뱃머리 뾰족, 고물 각짐)와 돛 두 장(선체를 가로지르는 막대)
+    static const double hull[][2] = {
+        { 1.00, 0.00 }, { 0.55, 0.42 }, { -0.75, 0.42 }, { -0.95, 0.26 },
+        { -0.95, -0.26 }, { -0.75, -0.42 }, { 0.55, -0.42 },
+    };
+    static const double sail1[][2] = { { 0.22, -0.66 }, { 0.42, -0.60 }, { 0.42, 0.60 }, { 0.22, 0.66 } };
+    static const double sail2[][2] = { { -0.46, -0.76 }, { -0.22, -0.70 }, { -0.22, 0.70 }, { -0.46, 0.76 } };
+    POINT pt[8];
+
     HGDIOBJ oldFont = SelectObject(g_memDC, g_font);
-    HPEN ring = CreatePen(PS_SOLID, 3, RGB(20, 20, 20));
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(255, 255, 255));
-    HBRUSH brush = CreateSolidBrush(RGB(255, 210, 0));
-    HGDIOBJ oldPen = SelectObject(g_memDC, ring);
-    HGDIOBJ oldBrush = SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
+    HPEN outline = CreatePen(PS_SOLID, 3, RGB(20, 14, 8));
+    HPEN thin = CreatePen(PS_SOLID, 1, RGB(20, 14, 8));
+    HBRUSH hullBrush = CreateSolidBrush(RGB(255, 200, 0));
+    HBRUSH sailBrush = CreateSolidBrush(RGB(255, 255, 255));
+    HGDIOBJ oldPen = SelectObject(g_memDC, outline);
+    HGDIOBJ oldBrush = SelectObject(g_memDC, hullBrush);
     SetBkMode(g_memDC, TRANSPARENT);
+
+    int type = FlagshipType();
+    BOOL sprite = type >= 0 && LoadShipSprite(type);
+    int size = g_scale >= 16 ? 84 : g_scale >= 4 ? 64 : 52;   // 배 그림 크기(px)
+    BOOL mirror = FALSE;
+    int frame = ShipFrame(g_heading, &mirror);
 
     for (int wrap = -1; wrap <= 1; wrap++)
     {
         double sx = (px + wrap * MAP_W - g_ox) * g_scale;
-        if (sx < -100 || sx > w + 20)
+        if (sx < -100 || sx > w + 30)
             continue;
         int x = (int)sx, y = (int)sy;
-        // 바깥 고리(눈에 잘 띄게)
-        SelectObject(g_memDC, ring);
-        SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
-        Ellipse(g_memDC, x - r - 5, y - r - 5, x + r + 6, y + r + 6);
-        SelectObject(g_memDC, pen);
-        Ellipse(g_memDC, x - r - 4, y - r - 4, x + r + 5, y + r + 5);
-        // 안쪽 점
-        SelectObject(g_memDC, brush);
-        Ellipse(g_memDC, x - r, y - r, x + r + 1, y + r + 1);
+
+        if (sprite)
+        {
+            // 바닥에 노란 고리(어디 있는지 눈에 띄게) → 배 그림 → 이름표
+            HPEN ring = CreatePen(PS_SOLID, 2, RGB(255, 210, 0));
+            SelectObject(g_memDC, ring);
+            SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
+            int rx = size * 30 / 100, ry = size * 14 / 100;
+            Ellipse(g_memDC, x - rx, y - ry, x + rx, y + ry);
+            SelectObject(g_memDC, outline);
+            DeleteObject(ring);
+            GdiFlush();
+            BlitShip(frame, mirror, x, y, size, w, h);
+
+            const wchar_t* t = L"내 위치";
+            int tl = (int)wcslen(t), tx = x + size * 40 / 100, ty = y - 8;
+            SetTextColor(g_memDC, RGB(20, 14, 8));
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (dx || dy) TextOutW(g_memDC, tx + dx, ty + dy, t, tl);
+            SetTextColor(g_memDC, RGB(255, 220, 40));
+            TextOutW(g_memDC, tx, ty, t, tl);
+            continue;
+        }
+
+        SelectObject(g_memDC, outline);
+        SelectObject(g_memDC, hullBrush);
+        ShipPoly(hull, 7, len, x, y, pt);
+        Polygon(g_memDC, pt, 7);
+
+        SelectObject(g_memDC, thin);
+        SelectObject(g_memDC, sailBrush);
+        ShipPoly(sail1, 4, len, x, y, pt);
+        Polygon(g_memDC, pt, 4);
+        ShipPoly(sail2, 4, len, x, y, pt);
+        Polygon(g_memDC, pt, 4);
 
         const wchar_t* t = L"내 위치";
-        int len = (int)wcslen(t), tx = x + r + 8, ty = y - 8;
+        int tl = (int)wcslen(t), tx = x + (int)len + 6, ty = y - 8;
         SetTextColor(g_memDC, RGB(20, 14, 8));
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++)
-                if (dx || dy) TextOutW(g_memDC, tx + dx, ty + dy, t, len);
+                if (dx || dy) TextOutW(g_memDC, tx + dx, ty + dy, t, tl);
         SetTextColor(g_memDC, RGB(255, 220, 40));
-        TextOutW(g_memDC, tx, ty, t, len);
+        TextOutW(g_memDC, tx, ty, t, tl);
     }
 
     SelectObject(g_memDC, oldPen);
     SelectObject(g_memDC, oldBrush);
     SelectObject(g_memDC, oldFont);
-    DeleteObject(ring);
-    DeleteObject(pen);
-    DeleteObject(brush);
+    DeleteObject(outline);
+    DeleteObject(thin);
+    DeleteObject(hullBrush);
+    DeleteObject(sailBrush);
 }
 
 static void Redraw(HWND hwnd)
 {
+    UpdateTitle(); // 배율이 바뀌었으면 제목 표시줄도
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -804,6 +1055,8 @@ static void Redraw(HWND hwnd)
 
 static void ShowMap(void)
 {
+    static BOOL firstOpen = TRUE;
+    ULONGLONG t0 = GetTickCount64();
     if (!LoadData())
     {
         MessageBoxW(g_game, L"World.dat 를 읽지 못했습니다.\n게임 폴더에 World.dat 가 있는지 확인하세요.",
@@ -836,10 +1089,11 @@ static void ShowMap(void)
     GetClientRect(g_wnd, &cr);
     if (!g_viewInit)
     {
-        // 처음에는 타일이 보이는 배율(칸당 4px)로 지중해를 보여 준다. 전체는 더블클릭.
-        g_scale = 4.0;
-        g_ox = 1340 - cr.right / g_scale / 2;
-        g_oy = 330 - cr.bottom / g_scale / 2;
+        // 처음에는 타일 원본 크기(칸당 32px, 배율 100%)로 내 주변을 보여 준다.
+        // 내 위치를 못 읽으면 런던 근처. 전체는 더블클릭, 휠로 축소.
+        g_scale = TILE;
+        g_ox = 1255 - cr.right / g_scale / 2;
+        g_oy = 267 - cr.bottom / g_scale / 2;
         ClampView(cr.right, cr.bottom);
         g_viewInit = TRUE;
     }
@@ -852,6 +1106,12 @@ static void ShowMap(void)
     ShowWindow(g_wnd, SW_SHOW);
     SetForegroundWindow(g_wnd);
     Redraw(g_wnd);
+    if (firstOpen)
+    {
+        firstOpen = FALSE;
+        UpdateWindow(g_wnd); // 첫 화면까지 그린 시간을 재려고 바로 그린다
+        Dh4Log(TAG, L"처음 열기 %llu ms (데이터·자동 항해 준비·첫 그림 포함)", GetTickCount64() - t0);
+    }
 }
 
 static void HideMap(void)
