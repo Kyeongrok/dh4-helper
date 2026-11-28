@@ -16,6 +16,7 @@ public partial class MainWindowViewModel : ObservableObject
     private readonly IGpuService _gpu;
     private readonly IKeyMappingService _keymap;
     private readonly IUpdateService _updates;
+    private readonly IGamePluginService _plugins;
 
     private readonly string? _gpuName;
     private bool GpuExists => _gpuName is not null;
@@ -193,7 +194,7 @@ public partial class MainWindowViewModel : ObservableObject
     private string _keyMapStatus = string.Empty;
 
     public MainWindowViewModel(IGameSettingsService settings, IGameLauncherService launcher, IFanPatchService patch,
-        IGpuService gpu, IKeyMappingService keymap, IUpdateService updates,
+        IGpuService gpu, IKeyMappingService keymap, IUpdateService updates, IGamePluginService plugins,
         PortraitViewModel portrait, CutsceneViewModel cutscene, WorldMapViewModel map,
         TownViewModel town, BuildingViewModel building, SaveEditViewModel saveEdit)
     {
@@ -203,6 +204,7 @@ public partial class MainWindowViewModel : ObservableObject
         _gpu = gpu;
         _keymap = keymap;
         _updates = updates;
+        _plugins = plugins;
         Portrait = portrait;
         Cutscene = cutscene;
         Map = map;
@@ -226,6 +228,7 @@ public partial class MainWindowViewModel : ObservableObject
         RefreshGpuStatus();
         RefreshPatchStatus();
         LoadKeyMap();
+        LoadPlugins();
     }
 
     /// <summary>게임 실행 파일(폴더)을 사용자가 직접 다시 지정한다.</summary>
@@ -395,6 +398,115 @@ public partial class MainWindowViewModel : ObservableObject
         RefreshPatchStatus();
     }
 
+    // ===== 게임 내 플러그인 (≡ 메뉴 · 키 매핑 · R 세계지도 · 저장 키) =====
+    // 런처 옆 plugins\ 의 로더(dinput8.dll)와 *.plugin 을 게임 실행 때 게임 폴더에 맞춘다.
+
+    /// <summary>
+    /// 저장 키로 고를 수 있는 키. 게임이 이미 쓰는 키(WASD·QE·1~4·화살표·F1~F6·F9~F11·Tab·Space 등)와
+    /// R(세계지도)은 뺐다.
+    /// </summary>
+    public ObservableCollection<KeyOption> SaveKeys { get; } =
+    [
+        new("V", 0x56), new("B", 0x42), new("C", 0x43), new("X", 0x58), new("Z", 0x5A),
+        new("G", 0x47), new("T", 0x54), new("M", 0x4D), new("F7", 0x76), new("F8", 0x77),
+        new("F12", 0x7B),
+    ];
+
+    private bool _loadingPlugins;
+
+    [ObservableProperty]
+    private bool _pluginsEnabled;
+
+    [ObservableProperty]
+    private KeyOption? _saveKey;
+
+    [ObservableProperty]
+    private string _pluginStatus = string.Empty;
+
+    private void LoadPlugins()
+    {
+        _loadingPlugins = true;
+        PluginsEnabled = _plugins.Enabled;
+        var vk = _plugins.SaveKeyVk;
+        SaveKey = SaveKeys.FirstOrDefault(k => k.Vk == vk);
+        if (SaveKey is null)
+        {
+            SaveKey = new KeyOption($"0x{vk:X2}", vk);
+            SaveKeys.Add(SaveKey);
+        }
+        _loadingPlugins = false;
+        RefreshPluginStatus();
+    }
+
+    partial void OnPluginsEnabledChanged(bool value)
+    {
+        if (_loadingPlugins)
+            return;
+        _plugins.Enabled = value;
+        RefreshPluginStatus();
+    }
+
+    partial void OnSaveKeyChanged(KeyOption? value)
+    {
+        if (_loadingPlugins || value is null)
+            return;
+        _plugins.SaveKeyVk = value.Vk;
+        var dir = _launcher.GameDirectory;
+        try
+        {
+            if (!string.IsNullOrEmpty(dir) && _plugins.GetState(dir!) == GamePluginState.Installed)
+                _plugins.WriteSaveKey(dir!);
+        }
+        catch (Exception ex)
+        {
+            PluginStatus = $"savekey.ini 쓰기 실패: {ex.Message}";
+            return;
+        }
+        RefreshPluginStatus();
+    }
+
+    private void RefreshPluginStatus()
+    {
+        if (!_plugins.IsBundled)
+        {
+            PluginStatus = "이 빌드에는 플러그인 파일이 없습니다.";
+            return;
+        }
+
+        var dir = _launcher.GameDirectory;
+        var state = string.IsNullOrEmpty(dir) ? GamePluginState.NotInstalled : _plugins.GetState(dir!);
+        var key = SaveKey?.Display ?? "V";
+        PluginStatus = (PluginsEnabled, state) switch
+        {
+            (_, GamePluginState.Foreign) => "게임 폴더에 다른 프로그램의 dinput8.dll 이 있어 설치할 수 없습니다.",
+            (true, GamePluginState.Installed) => $"설치됨 · 마을·바다에서 {key} 키 = 저장 (게임을 다시 켜면 적용)",
+            (true, _) => "게임 실행 때 설치됩니다.",
+            (false, GamePluginState.Installed) => "게임 실행 때 제거됩니다.",
+            _ => "사용 안 함",
+        };
+    }
+
+    /// <summary>실행 직전에 플러그인을 깔거나 지운다. 실패해도 게임은 실행한다(상태 문구만 돌려준다).</summary>
+    private async Task<string> ApplyPluginsAsync(string dir)
+    {
+        try
+        {
+            if (!PluginsEnabled)
+            {
+                _plugins.Uninstall(dir);
+                return "";
+            }
+            if (!_plugins.IsBundled || _plugins.GetState(dir) == GamePluginState.Foreign)
+                return "";
+            await Task.Run(() => _plugins.Install(dir));
+            return " · 플러그인";
+        }
+        catch (Exception ex)
+        {
+            return $" · 플러그인 실패({ex.Message})";
+        }
+    }
+
     // ===== 버전 선택: 오리지널 / 1.0.2 팬 패치 =====
     // 패치는 런처가 직접 깔고(패치 폴더 → 게임 폴더), 오리지널은 d3d11.dll 만 꺼 둔다.
 
@@ -402,7 +514,7 @@ public partial class MainWindowViewModel : ObservableObject
     /// 버전 선택 기능 스위치. 아직 실제 게임에서 검증 전이라 꺼 둔다(UI 숨김 + 실행 때 파일 안 건드림).
     /// true 로 바꾸면 설정 탭에 '버전' 항목이 나타난다.
     /// </summary>
-    private const bool FanPatchFeature = false;
+    private const bool FanPatchFeature = true;
 
     public bool ShowFanPatch => FanPatchFeature;
 
@@ -615,6 +727,8 @@ public partial class MainWindowViewModel : ObservableObject
             if (FanPatchFeature && !await ApplyVersionAsync(exePath))
                 return;
 
+            var pluginNote = await ApplyPluginsAsync(Path.GetDirectoryName(exePath)!);
+
             _launcher.Launch(exePath);
             var dir = Path.GetDirectoryName(exePath)!;
             var tag = _patch.GetState(dir) switch
@@ -623,8 +737,9 @@ public partial class MainWindowViewModel : ObservableObject
                 FanPatchState.Disabled => " · 오리지널",
                 _ => "",
             };
-            StatusMessage = $"게임 실행: {Path.GetFileName(exePath)}{tag}";
+            StatusMessage = $"게임 실행: {Path.GetFileName(exePath)}{tag}{pluginNote}";
             RefreshPatchStatus();
+            RefreshPluginStatus();
         }
         catch (Exception ex)
         {

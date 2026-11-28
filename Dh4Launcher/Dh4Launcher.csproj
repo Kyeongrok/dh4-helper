@@ -21,4 +21,26 @@
     <ItemGroup>
         <ProjectReference Include="..\Dh4Launcher.Forms\Dh4Launcher.Forms.csproj" />
     </ItemGroup>
+
+    <!--
+      게임 내 플러그인(plugins-src, C/CMake)을 런처 옆 plugins\ 폴더에 같이 배포한다.
+      먼저 plugins-src 를 x64 Release 로 빌드해 둬야 들어간다(plugins-src/README.md 의 '빌드').
+      없으면 조용히 빠지고 런처 키설정 탭에 '플러그인 파일이 없습니다'로 표시된다.
+      CI(release.yml)는 publish 전에 이 빌드를 한다. SampleUtilKR(예제)은 넣지 않는다.
+    -->
+    <PropertyGroup>
+        <PluginBuildDir>$(MSBuildThisFileDirectory)..\plugins-src\build\</PluginBuildDir>
+    </PropertyGroup>
+    <ItemGroup>
+        <None Include="$(PluginBuildDir)Dh4Loader\Release\dinput8.dll" Condition="Exists('$(PluginBuildDir)Dh4Loader\Release\dinput8.dll')" Link="plugins\dinput8.dll"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)MenuUtilKR\Release\MenuUtilKR.plugin" Condition="Exists('$(PluginBuildDir)MenuUtilKR\Release\MenuUtilKR.plugin')" Link="plugins\MenuUtilKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)KeyMapKR\Release\KeyMapKR.plugin" Condition="Exists('$(PluginBuildDir)KeyMapKR\Release\KeyMapKR.plugin')" Link="plugins\KeyMapKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)WorldMapKR\Release\WorldMapKR.plugin" Condition="Exists('$(PluginBuildDir)WorldMapKR\Release\WorldMapKR.plugin')" Link="plugins\WorldMapKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <None Include="$(PluginBuildDir)SaveKeyKR\Release\SaveKeyKR.plugin" Condition="Exists('$(PluginBuildDir)SaveKeyKR\Release\SaveKeyKR.plugin')" Link="plugins\SaveKeyKR.plugin"
+              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
 </Project>

@@ -628,6 +628,33 @@
                                         Foreground="#9A9A9A"
                                         Text="{Binding KeyMapStatus}"
                                         TextWrapping="Wrap" />
+
+                                    <!--  게임 내 플러그인 (dinput8.dll 로더 + DK4HDUtil\*.plugin)  -->
+                                    <support:GameLabel Margin="0,20,0,6" Content="게임 내 플러그인" />
+                                    <CheckBox
+                                        Content="사용 (≡ 메뉴 · R 세계지도 · 저장 키)"
+                                        Foreground="#CCCCCC"
+                                        IsChecked="{Binding PluginsEnabled}" />
+                                    <TextBlock
+                                        Margin="0,10,0,0"
+                                        FontSize="12"
+                                        Foreground="#9A9A9A"
+                                        Text="저장 키 (마을·바다에서 저장 화면)" />
+                                    <ComboBox
+                                        Width="220"
+                                        Margin="0,2,0,0"
+                                        Padding="8,4"
+                                        FontSize="13"
+                                        IsEnabled="{Binding PluginsEnabled}"
+                                        ItemsSource="{Binding SaveKeys}"
+                                        SelectedItem="{Binding SaveKey}" />
+                                    <TextBlock
+                                        Width="220"
+                                        Margin="0,4,0,0"
+                                        FontSize="12"
+                                        Foreground="#9A9A9A"
+                                        Text="{Binding PluginStatus}"
+                                        TextWrapping="Wrap" />
                                     </StackPanel>
                                 </ScrollViewer>
 

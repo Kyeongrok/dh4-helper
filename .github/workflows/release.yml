@@ -16,6 +16,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true   # plugins-src/third_party/minhook
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
@@ -32,6 +34,12 @@ jobs:
           while ($parts.Count -lt 3) { $parts += '0' }
           $version = $parts -join '.'
           echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      # 게임 내 플러그인(C). 런처 csproj 가 이 산출물을 plugins\ 폴더로 같이 배포한다.
+      - name: Build game plugins (x64)
+        run: |
+          cmake -S plugins-src -B plugins-src/build -A x64
+          cmake --build plugins-src/build --config Release
 
       - name: Restore
         run: dotnet restore Dh4Launcher/Dh4Launcher.csproj
